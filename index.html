@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; form-action 'none'; base-uri 'none'"
+    />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#12395a" />
+    <title>Household Expense Planner</title>
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="assets/icon-192.png" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <header>
+      <svg
+        class="wave"
+        viewBox="0 0 1200 60"
+        preserveAspectRatio="none"
+        aria-hidden="true"
+      >
+        <path fill="#00c9b5" d="M0 53Q400 60 625 30T950 24T1200 14V60H0Z" />
+        <path fill="#eaf2fc" d="M0 60Q25 23 100 29T560 15T900 28T1200 47V60Z" />
+      </svg>
+      <div class="brand">
+        <img src="assets/header-logo.png" alt="" />
+        <div>
+          <h1>Household Expense Planner</h1>
+          <p>Budget • Track • Plan • Save</p>
+        </div>
+      </div>
+      <nav aria-label="Tools">
+        <button data-action="reports">
+          <span>
+            <svg aria-hidden="true" class="symbol" viewBox="0 0 24 24">
+              <path d="M3 20v-7h4v7zM10 20V8h4v12zM17 20V3h4v17z" />
+            </svg>
+          </span>
+          Reports
+        </button>
+        <button data-action="receipts">
+          <span>
+            <svg aria-hidden="true" class="symbol" viewBox="0 0 24 24">
+              <path d="M5 3h14v18l-4-2-3 2-3-2-4 2z M8 8h8M8 12h6" />
+            </svg>
+          </span>
+          Receipts
+        </button>
+        <button data-action="settings">
+          <span>⚙</span>
+          Settings
+        </button>
+      </nav>
+    </header>
+    <main>
+      <div class="switch-row">
+        <div class="tabs" role="group" aria-label="Budget period">
+          <button data-mode="monthly" class="active">
+            <svg aria-hidden="true" class="symbol" viewBox="0 0 24 24">
+              <path
+                d="M3 6h18v15H3zM3 10h18M7 3v5M17 3v5M7 14h2M12 14h2M7 17h2"
+              />
+            </svg>
+            Monthly Plan
+          </button>
+          <span class="swap">⇄</span>
+          <button data-mode="biweekly">
+            <svg aria-hidden="true" class="symbol" viewBox="0 0 24 24">
+              <path
+                d="M3 6h18v15H3zM3 10h18M7 3v5M17 3v5M7 14h2M12 14h2M7 17h2"
+              />
+            </svg>
+            Biweekly Plan
+          </button>
+        </div>
+        <div class="note">
+          ⓘ Switch between Monthly and Biweekly.
+          <br />
+          All amounts adjust automatically.
+        </div>
+      </div>
+      <div class="monthbar">
+        <label>
+          Budget month
+          <input min="1000-01" max="9999-12" type="month" id="month" />
+        </label>
+        <span id="status" role="status">Loading local records…</span>
+      </div>
+      <section class="kpis" aria-label="Budget totals">
+        <button class="card kpi" data-action="settings">
+          <span class="kicon income-icon">
+            <svg aria-hidden="true" class="symbol" viewBox="0 0 24 24">
+              <path
+                d="M8 3h8l-2 4c9 8 8 14-2 14S1 15 10 7zM9 7h6M14 11c-5-1-6 2-2 3s3 4-2 3M12 10v8"
+              />
+            </svg>
+          </span>
+          <div>
+            Income
+            <strong id="income"></strong>
+          </div>
+        </button>
+        <button class="card kpi" data-action="categories">
+          <span class="kicon expense-icon">
+            <svg aria-hidden="true" class="symbol" viewBox="0 0 24 24">
+              <path d="M3 8h18v13H3zM3 8l13-5 2 5M21 13h-6v4h6" />
+            </svg>
+          </span>
+          <div>
+            Total Expenses
+            <strong id="expenses"></strong>
+          </div>
+        </button>
+        <button class="card kpi" data-action="reports">
+          <span class="kicon remaining-icon">
+            <svg aria-hidden="true" class="symbol" viewBox="0 0 24 24">
+              <path
+                d="M20 12a8 8 0 1 1-8-8M16 12a4 4 0 1 1-4-4M12 12l9-9M17 7V3M17 7h4"
+              />
+            </svg>
+          </span>
+          <div>
+            Remaining
+            <strong id="remaining"></strong>
+          </div>
+        </button>
+        <button class="card allocation" data-action="reports">
+          <div class="ring" id="allocation-ring">
+            <div>
+              <strong id="allocated"></strong>
+              <small>Allocated</small>
+            </div>
+          </div>
+          <div>
+            <strong id="unallocated"></strong>
+            <small>Remaining</small>
+          </div>
+        </button>
+      </section>
+      <div class="dashboard">
+        <section class="category-card" aria-labelledby="category-title">
+          <div class="category-toolbar">
+            <h2 id="category-title">Expense categories</h2>
+            <div class="category-controls">
+              <button id="expand-all" aria-controls="categories">
+                <svg class="symbol" aria-hidden="true" viewBox="0 0 24 24">
+                  <path d="m4 5 8 7 8-7M4 12l8 7 8-7" />
+                </svg>
+                Expand all
+              </button>
+              <button id="collapse-all" aria-controls="categories">
+                <svg class="symbol" aria-hidden="true" viewBox="0 0 24 24">
+                  <path d="m4 12 8-7 8 7M4 19l8-7 8 7" />
+                </svg>
+                Collapse all
+              </button>
+              <button data-action="add">
+                <svg class="symbol" aria-hidden="true" viewBox="0 0 24 24">
+                  <path d="M12 3v18M3 12h18" />
+                </svg>
+                Add expense
+              </button>
+            </div>
+          </div>
+          <div id="categories"></div>
+          <div class="category-total">
+            <strong>
+              <svg class="symbol" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M2 8l10-6 10 6-10 6zM7 11l-5 4 10 6 10-6-5-4" />
+              </svg>
+              Total
+            </strong>
+            <span>
+              Monthly
+              <b id="category-monthly"></b>
+            </span>
+            <span>
+              Biweekly
+              <b id="category-biweekly"></b>
+            </span>
+          </div>
+        </section>
+        <div class="right">
+          <section class="card overview">
+            <h2>
+              <svg aria-hidden="true" class="symbol" viewBox="0 0 24 24">
+                <path d="M3 20v-7h4v7zM10 20V8h4v12zM17 20V3h4v17z" />
+              </svg>
+              Budget Overview
+            </h2>
+            <div class="mini-tabs">
+              <button data-mode="monthly">Monthly</button>
+              <button data-mode="biweekly">Biweekly</button>
+            </div>
+            <dl>
+              <div>
+                <dt>Income</dt>
+                <dd id="overview-income"></dd>
+              </div>
+              <div>
+                <dt>Total Expenses</dt>
+                <dd id="overview-expenses"></dd>
+              </div>
+              <div class="balance">
+                <dt>Remaining Balance</dt>
+                <dd id="overview-remaining"></dd>
+              </div>
+            </dl>
+            <div class="bar">
+              <div id="bar-expenses"></div>
+              <div id="bar-remaining"></div>
+            </div>
+            <div class="bar-legend">
+              <span>
+                <i class="blue-dot"></i>
+                Expenses (
+                <b id="legend-expenses"></b>
+                )
+              </span>
+              <span>
+                <i class="green-dot"></i>
+                Remaining (
+                <b id="legend-remaining"></b>
+                )
+              </span>
+            </div>
+          </section>
+          <section class="card breakdown">
+            <h2>
+              <svg aria-hidden="true" class="symbol" viewBox="0 0 24 24">
+                <path d="M10 3a9 9 0 1 0 11 11H10z M14 3v7h7a9 9 0 0 0-7-7z" />
+              </svg>
+              Spending by Category
+            </h2>
+            <div class="chart-wrap">
+              <div class="donut" id="spending-chart">
+                <div>
+                  <strong id="chart-total"></strong>
+                  <span>Total</span>
+                </div>
+              </div>
+              <div id="legend"></div>
+            </div>
+          </section>
+          <section class="card actions-card">
+            <h2>
+              <span class="bolt">ϟ</span>
+              Actions
+            </h2>
+            <div class="action-buttons">
+              <button class="green" data-action="add">
+                <span>＋</span>
+                Add
+                <br />
+                Expense
+              </button>
+              <button class="blue" data-action="categories">
+                <span>
+                  <svg aria-hidden="true" class="symbol" viewBox="0 0 24 24">
+                    <path d="M4 16L17 3l4 4L8 20l-5 1zM14 6l4 4M4 16l4 4" />
+                  </svg>
+                </span>
+                Edit
+                <br />
+                Categories
+              </button>
+              <button class="purple" data-action="copy">
+                <span>
+                  <svg aria-hidden="true" class="symbol" viewBox="0 0 24 24">
+                    <path
+                      d="M3 6h18v15H3zM3 10h18M7 3v5M17 3v5M7 14h2M12 14h2M7 17h2"
+                    />
+                  </svg>
+                </span>
+                Copy to
+                <br />
+                Next Month
+              </button>
+              <button class="orange" data-action="backup">
+                <span>
+                  <svg aria-hidden="true" class="symbol" viewBox="0 0 24 24">
+                    <path
+                      d="M6 18a4 4 0 0 1 0-8 6 6 0 0 1 12 0 4 4 0 0 1 0 8M12 21V11M8 15l4-4 4 4"
+                    />
+                  </svg>
+                </span>
+                Backup /
+                <br />
+                Export
+              </button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+    <dialog id="dialog" aria-labelledby="dialog-title">
+      <div class="dialog-head">
+        <h2 id="dialog-title"></h2>
+        <button id="close-dialog" aria-label="Close dialog">×</button>
+      </div>
+      <div id="dialog-content"></div>
+    </dialog>
+    <footer>Stored on this device · Export a backup regularly</footer>
+  </body>
+</html>

@@ -1,0 +1,42 @@
+# Household Expense Planner
+
+A local-first, static budget planner. The browser runs the application without a backend, external scripts or analytics. Node is used for development, testing and building.
+
+## Run locally
+
+Use Node 22 or newer. Run `npm start` and visit http://localhost:8000/. Keep the same host, port and browser profile to access existing records. The development server listens on loopback only. It serves the original defaults from ignored `private/defaults.js` when available. A clean checkout uses generic zero-value categories. Existing saved records take priority.
+
+Run `npm run build` and visit http://localhost:8000/planner/ with the server running to preview the public build. The preview uses a separate database. Changing repository paths creates a different database name. Export before changing URLs or upgrading an existing installation that used a shared database. Restore from the old URL's backup if the new view is empty.
+
+## GitHub Pages
+
+1. Obtain approval before pushing or deploying. Use a dedicated repository rooted at this project. Check `git rev-parse --show-toplevel` before staging anything. Review the file list for private content. Keep the original implementation plan, reference image, local screenshots, receipts and backups out of Git.
+2. Run the checks below and inspect `dist/`. The build copies only application assets, checks zero defaults and computes a release-specific service worker cache key. Never deploy the development folder. The development worker uses a fixed key, so unregister it or clear only the application cache when testing local code changes. Clearing site storage also deletes records.
+3. After approval, select GitHub Actions under repository Settings → Pages. Manually run “Publish sanitized planner to GitHub Pages” from the reviewed revision. The workflow runs unit tests and uploads only `dist/`. Pushing alone does not trigger publication.
+4. Verify the published URL starts with zero amounts in a fresh browser. Use a trusted origin. Other applications on the same origin can access IndexedDB even under different paths. Import a trusted JSON backup through Backup / Export → Restore backup. This replaces all months. Export first.
+5. For iPhone use Safari → Share → Add to Home Screen. For Android use Chrome → Install app or Add to Home screen. Launch from the icon online once before restoring data. Check offline reopening and back up before clearing any website data.
+
+## How it works
+- Monthly is the canonical source of truth. Biweekly means one-half of the monthly plan, not a 26-paycheck forecast. Each displayed amount rounds to cents (e.g. $11.01 → $5.51). Total expenses are rounded from the full monthly total, not the sum of separately rounded rows; rounding differences are expected. Biweekly remaining is displayed income minus displayed expenses.
+- Both period controls are synchronized. Editing always accepts the complete monthly amount.
+- Add Expense creates a planned category. Receipts records actual spending and optionally stores local image/PDF/text attachments of up to 10 MB each.
+- Copy to Next Month copies only the income and budget; existing actual expense records on the destination month are preserved.
+- Reports distinguish actual recorded monthly spending from planned budget. The charts calculate group totals from the data, not the illustrative percentages from the mockup.
+- All data is browser-origin-specific and device-specific; it is not synced with other phones. Clearing browser/site data can delete the database. Export and securely store backups regularly. Backups contain sensitive information and are not encrypted by the app. The app has no access lock; protect the device itself.
+- PWA offline support caches the static app after a successful load. Test your own Safari/Android installation and offline behavior before relying on it.
+
+- Open Reports for monthly history. Selecting a new month starts a copy of the nearest previous plan without its actuals. When there is no earlier plan, the app uses the initial defaults.
+- Use one editing tab at a time. Each save writes the full budget history and attachments. Concurrent edits can overwrite one another. If saving fails, immediately export the in-memory backup before closing.
+
+## Verification
+
+Run the following commands with the matching Chromium browser installed. The development dependency is used only for tests.
+
+```sh
+npm ci
+npx playwright-core install chromium
+npm test
+npm run e2e
+```
+
+The browser suite uses isolated profiles, runs with local and generic defaults, and writes screenshots to ignored `private/`. When available, run `node --test private/baseline.test.js` for the original budget checks. See [QA notes](QA.md) for scope and remaining device checks.

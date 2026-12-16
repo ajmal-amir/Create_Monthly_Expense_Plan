@@ -1,0 +1,15 @@
+{
+  "name": "household-expense-planner",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "start": "node scripts/server.mjs",
+    "build": "node scripts/build-public.mjs",
+    "e2e": "npm run build && node tests/browser.mjs && PUBLIC_ONLY=1 node tests/browser.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "https://registry.npmjs.org/playwright-core/-/playwright-core-1.65.2.tgz"
+  }
+}

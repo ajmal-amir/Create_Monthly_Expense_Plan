@@ -1,0 +1,402 @@
+import { chromium } from "playwright-core";
+import { serve } from "../scripts/server.mjs";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+const browser = await chromium.launch();
+const server = await serve();
+try {
+  const base = "http://127.0.0.1:" + server.address().port;
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.setDefaultTimeout(4000);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(base);
+  await page.waitForSelector("#categories tr");
+  await fs.mkdir("private", { recursive: true });
+  for (const width of [1500, 1189, 1024, 820, 768, 390, 360, 320]) {
+    await page.setViewportSize({ width, height: width === 1189 ? 1323 : 844 });
+    await page.screenshot({
+      path:
+        (process.env.PUBLIC_ONLY ? "private/public-" : "private/qa-") +
+        width +
+        ".png",
+      fullPage: true,
+    });
+    const [bodyWidth, height, ...overflows] = await page.evaluate(() => [
+      document.body.scrollWidth,
+      document.body.scrollHeight,
+      ...Array.from(
+        document.querySelectorAll(
+          ".category-card,.group-toggle,.group-panel table,.group-panel td,.allocation,.kpi,.legend-item,.action-buttons",
+        ),
+        (e) => e.scrollWidth - e.clientWidth,
+      ),
+    ]);
+    assert.equal(bodyWidth, width);
+    assert.ok(overflows.every((v) => v <= 1));
+    console.log(width, height, "layout passed");
+  }
+  const $ = (s) => page.locator(s);
+  const click = (s) => $(s).first().click();
+  const act = (name) => click('[data-action="' + name + '"]');
+  const button = (name) =>
+    page
+      .getByRole("dialog")
+      .getByRole("button", { name, exact: true })
+      .first()
+      .click();
+  const close = () => click("#close-dialog");
+  const fill = (label, value) =>
+    page.getByLabel(label, { exact: true }).fill(value);
+  const download = async (name) => {
+    const pending = page.waitForEvent("download");
+    await button(name);
+    return fs.readFile(await (await pending).path(), "utf8");
+  };
+  let accept = true;
+  const messages = [];
+  page.on("dialog", async (d) => {
+    messages.push(d.message());
+    await (accept ? d.accept() : d.dismiss());
+  });
+  const initial = await $("#month").inputValue();
+
+  const opened = () => $(".group-toggle[aria-expanded=true]").count();
+  const total = await $("#category-monthly").textContent();
+  assert.equal(total, await $("#expenses").textContent());
+  assert.equal(await opened(), 2);
+  assert.deepEqual(await $(".group-label small").allTextContents(), [
+    "9 expenses",
+    "4 expenses",
+    "5 expenses",
+    "3 expenses",
+    "2 expenses",
+  ]);
+  await click("#expand-all");
+  assert.equal(await opened(), 5);
+  assert.equal(await $("#expand-all").getAttribute("aria-disabled"), "true");
+  await click("#collapse-all");
+  assert.equal(await opened(), 0);
+  assert.equal(await $("#category-monthly").textContent(), total);
+  assert.equal(await $(".group-panel[inert]").count(), 5);
+  await page.waitForFunction(() =>
+    document.querySelector("#status").textContent.includes("Saved"),
+  );
+  await page.reload();
+  await page.waitForSelector(".group-toggle");
+  assert.equal(await opened(), 0);
+  await $(".group-toggle").first().press("Enter");
+  await $(".group-toggle").last().press("Space");
+  assert.equal(await opened(), 2);
+  await page.waitForFunction(() =>
+    document.querySelector("#status").textContent.includes("Saved"),
+  );
+  await page.reload();
+  await page.waitForSelector(".group-toggle");
+  assert.equal(await opened(), 2);
+  assert.equal(
+    await $(".group-toggle").last().getAttribute("aria-expanded"),
+    "true",
+  );
+  await $(".expense-more").first().press("Enter");
+  await page.keyboard.press("Escape");
+  assert.ok(
+    await $(".expense-more")
+      .first()
+      .evaluate((e) => e === document.activeElement),
+  );
+  for (const selector of [
+    ".kpi",
+    ".allocation",
+    ".action-buttons [data-action=add]",
+    "nav [data-action=settings]",
+    "[data-action=categories]",
+  ]) {
+    for (const item of await $(selector).all()) {
+      await item.click();
+      await close();
+    }
+  }
+  await click(".tabs [data-mode=biweekly]");
+  assert.equal(await $("[aria-pressed=true][data-mode=biweekly]").count(), 2);
+  await click(".expense-more");
+  await button("Edit expense");
+  await fill("Monthly budget ($)", "600");
+  await button("Save expense");
+  assert.equal(
+    await $(
+      "#group-fixed-payments tbody tr:first-child td:nth-child(3)",
+    ).innerText(),
+    "$300.00",
+  );
+  await click(".mini-tabs [data-mode=monthly]");
+  await page.waitForFunction(() =>
+    document.querySelector("#status").textContent.includes("Saved"),
+  );
+  await page.reload();
+  await page.waitForSelector("#categories tr");
+  assert.equal(
+    await $(
+      "#group-fixed-payments tbody tr:first-child td:nth-child(2)",
+    ).innerText(),
+    "$600.00",
+  );
+  await click(".mini-tabs [data-mode=biweekly]");
+  await click(".tabs [data-mode=monthly]");
+  await act("settings");
+  await fill("Monthly salary ($)", "0");
+  await button("Save settings");
+  assert.equal(await $("#allocated").innerText(), "—");
+  assert.match(await $("#remaining").innerText(), /^-/);
+  await act("settings");
+  await fill("Monthly salary ($)", "9000.01");
+  await button("Save settings");
+  const before = await $("#legend").innerText();
+  await act("add");
+  await fill("Category name", "Test");
+  await page.getByLabel("Spending group").selectOption("Household and Food");
+  await fill("Monthly budget ($)", "-1");
+  await button("Save expense");
+  assert.ok(await $("form:invalid").count());
+  await fill("Monthly budget ($)", "900.01");
+  await button("Save expense");
+  assert.notEqual(before, await $("#legend").innerText());
+  const readPlan = async () => {
+    await act("backup");
+    const data = JSON.parse(await download("Export full backup"));
+    await close();
+    return data.months[initial];
+  };
+  const originalTest = (await readPlan()).categories.find(
+    (c) => c.name === "Test",
+  );
+  const afterAdd = await $("#category-monthly").textContent();
+  const chartBeforeMove = await $("#legend").innerText();
+  await click('[aria-label="Actions for Test"]');
+  await button("Move expense");
+  await page.getByLabel("Move to").selectOption("Transportation");
+  await button("Move expense");
+  assert.equal(
+    await $("#group-transportation small").innerText(),
+    "4 expenses",
+  );
+  assert.equal(
+    await $("#group-household-and-food small").innerText(),
+    "4 expenses",
+  );
+  assert.equal(await $("#category-monthly").textContent(), afterAdd);
+  assert.notEqual(await $("#legend").innerText(), chartBeforeMove);
+  await page.waitForFunction(() =>
+    document.querySelector("#status").textContent.includes("Saved"),
+  );
+  await page.reload();
+  await page.waitForSelector(
+    '#group-transportation [aria-label="Actions for Test"]',
+  );
+  assert.deepEqual(
+    (await readPlan()).categories.find((c) => c.name === "Test"),
+    { ...originalTest, group: "Transportation" },
+  );
+  accept = false;
+  await click('[aria-label="Actions for Test"]');
+  await button("Delete expense");
+  accept = true;
+  assert.equal(await $("#categories tbody tr").count(), 24);
+  await click('[aria-label="Actions for Test"]');
+  await button("Delete expense");
+  assert.equal(await $("#legend").innerText(), before);
+  await act("categories");
+  await button("＋ Add Expense");
+  await button("Cancel");
+  await act("categories");
+  await button("Edit");
+  await button("Cancel");
+  await act("categories");
+  await button("Remove");
+  await close();
+  await act("receipts");
+  await button("＋ Record actual expense");
+  await fill("Description", "Check");
+  await fill("Actual amount ($)", "21.35");
+  await fill("Date", initial + "-02");
+  await page.getByLabel("Category", { exact: true }).selectOption("");
+  const file = $("form input[type=file]");
+  for (const [name, mimeType, buffer] of [
+    ["bad.html", "text/html", Buffer.from("bad")],
+    ["big.txt", "text/plain", Buffer.alloc(10485761)],
+  ]) {
+    await file.setInputFiles({ name, mimeType, buffer });
+    await button("Save record");
+    await page.waitForFunction(
+      () => !document.querySelector("form button").disabled,
+    );
+    assert.match(messages.at(-1), /supported file/);
+  }
+  await file.setInputFiles({
+    name: "test.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("sample"),
+  });
+  await button("Save record");
+  await button("Edit");
+  await fill("Actual amount ($)", "25.11");
+  await button("Save record");
+  await close();
+  await page.waitForFunction(() =>
+    document.querySelector("#status").textContent.includes("Saved"),
+  );
+  await page.reload();
+  await page.waitForSelector("#categories tr");
+  await act("receipts");
+  assert.equal(await download("Download receipt"), "sample");
+  await close();
+  await act("reports");
+  assert.match(await $("#dialog").innerText(), /25\.11/);
+  assert.match(await download("Export CSV"), /25\.11/);
+  await close();
+  await act("backup");
+  const json = await download("Export full backup");
+  assert.match(await download("Export CSV"), /Check/);
+  await close();
+  await act("receipts");
+  await button("Remove file");
+  await button("Delete");
+  await close();
+  await act("backup");
+  async function restore(data) {
+    const pending = page.waitForEvent("filechooser");
+    await button("Restore backup");
+    const count = messages.length;
+    await (
+      await pending
+    ).setFiles({
+      name: "backup.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(data),
+    });
+    await page.waitForFunction(
+      () =>
+        !document.querySelector("#dialog").open ||
+        document.querySelector("#dialog input").value === "",
+    );
+    assert.equal(messages.length, count + 1);
+  }
+  await restore("{}");
+  assert.match(messages.at(-1), /Invalid/);
+  await restore(json);
+  await act("receipts");
+  assert.equal(await download("Download receipt"), "sample");
+  await close();
+  await act("copy");
+  const next = await $("#month").inputValue();
+  assert.notEqual(next, initial);
+  await act("receipts");
+  assert.match(await $("#dialog").innerText(), /No actual/);
+  await button("＋ Record actual expense");
+  await fill("Description", "Keep");
+  await fill("Actual amount ($)", "11");
+  await button("Save record");
+  await close();
+  await $("#month").fill(initial);
+  await act("copy");
+  await act("receipts");
+  assert.match(await $("#dialog").innerText(), /Keep/);
+  await close();
+  await act("reports");
+  await button(initial);
+  await close();
+  assert.equal(await $("#month").inputValue(), initial);
+  // Restore an old-format plan with its linked attachment and empty groups.
+  const legacy = JSON.parse(json);
+  const old = legacy.months[initial];
+  old.categories = [
+    {
+      ...old.categories[0],
+      name: "Household Supplies",
+      group: "Other",
+      amount: 111,
+    },
+    { ...old.categories[1], name: "Food", group: "Groceries", amount: 103 },
+  ];
+  old.receipts[0].category = old.categories[0].id;
+  old.receipts[0].categoryName = old.categories[0].name;
+  await act("backup");
+  await restore(JSON.stringify(legacy));
+  await click("#expand-all");
+  assert.equal(await $(".group-panel p").count(), 4);
+  assert.deepEqual(
+    await $("#group-household-and-food .group-value b").allTextContents(),
+    ["$2.14", "$1.07"],
+  );
+  assert.deepEqual(await readPlan(), old);
+  await click('[aria-label="Actions for Household Supplies"]');
+  await button("Move expense");
+  await page.getByLabel("Move to").selectOption("Utilities");
+  await button("Move expense");
+  old.categories[0].group = "Utilities";
+  assert.deepEqual(await readPlan(), old);
+  assert.equal(await $("#category-biweekly").innerText(), "$1.07");
+  const pub = await page.context().newPage();
+  pub.setDefaultTimeout(5000);
+  pub.on("pageerror", (e) => errors.push(e.message));
+  await pub.goto(base + "/planner/");
+  await pub.waitForSelector("#categories tr");
+  assert.equal(await pub.innerText("#expenses"), "$0.00");
+  assert.equal(await pub.innerText("#income"), "$0.00");
+  await pub.evaluate(() => navigator.serviceWorker.ready);
+  await pub.context().setOffline(true);
+  await pub.reload();
+  await pub.waitForSelector("#categories tr");
+  assert.equal(await pub.innerText("#expenses"), "$0.00");
+  const blocked = await browser.newPage();
+  await blocked.addInitScript(() => {
+    indexedDB.open = () => {
+      throw Error("blocked");
+    };
+  });
+  await blocked.goto(base);
+  await blocked.waitForSelector("#categories tr");
+  assert.match(await blocked.innerText("#status"), /Storage unavailable/);
+  const profile = await fs.mkdtemp("private/browser-");
+  let persistent;
+  try {
+    persistent = await chromium.launchPersistentContext(profile);
+    let tab = await persistent.newPage();
+    await tab.goto(base + "/planner/");
+    await tab.waitForSelector("#categories tr");
+    await tab.click("nav [data-action=settings]");
+    await tab.fill("form input", "135.79");
+    await tab.click("form button[type=submit]");
+    await tab.waitForFunction(() =>
+      document.querySelector("#status").textContent.includes("Saved"),
+    );
+    await tab.click("#expand-all");
+    await tab.evaluate(() => navigator.serviceWorker.ready);
+    await persistent.close();
+    persistent = await chromium.launchPersistentContext(profile, {
+      offline: true,
+    });
+    tab = await persistent.newPage();
+    await tab.goto(base + "/planner/");
+    await tab.waitForSelector("#categories tr", { timeout: 5000 });
+    assert.equal(await tab.innerText("#income"), "$135.79");
+    assert.equal(
+      await tab.locator(".group-toggle[aria-expanded=true]").count(),
+      5,
+    );
+    await tab.click("#collapse-all");
+    assert.equal(
+      await tab.locator(".group-toggle[aria-expanded=true]").count(),
+      0,
+    );
+  } finally {
+    await persistent?.close();
+    await fs.rm(profile, { recursive: true, force: true });
+  }
+  assert.deepEqual(errors, []);
+  console.log("Browser workflows passed");
+} finally {
+  server.close();
+  await browser.close();
+}

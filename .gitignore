@@ -1,0 +1,8 @@
+node_modules/
+household-backup*.json
+household-*.csv
+.DS_Store
+dist/
+private/
+docs/mockup.png
+IMPLEMENTATION_PLAN.md
