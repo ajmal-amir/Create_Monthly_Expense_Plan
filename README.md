@@ -17,7 +17,11 @@ Run `npm run build` and visit http://localhost:8000/planner/ with the server run
 5. For iPhone use Safari → Share → Add to Home Screen. For Android use Chrome → Install app or Add to Home screen. Launch from the icon online once before restoring data. Check offline reopening and back up before clearing any website data.
 
 ## How it works
-- Monthly is the canonical source of truth. Biweekly means one-half of the monthly plan, not a 26-paycheck forecast. Each displayed amount rounds to cents (e.g. $11.01 → $5.51). Total expenses are rounded from the full monthly total, not the sum of separately rounded rows; rounding differences are expected. Biweekly remaining is displayed income minus displayed expenses.
+- Monthly is the canonical source of truth. The Monthly plan lists every expense. Its Biweekly column is one-half of the monthly amount, rounded to cents (e.g. $11.01 → $5.51), and its total is rounded from the full monthly total, so rounding differences are expected.
+- Every expense has a due date, stored as a day of the month so it repeats each month. Days 29 to 31 fall on the last day of shorter months.
+- The Biweekly plan lists only the expenses due in the selected 14-day pay period, each at its full amount. Totals, charts and reports follow the same filter. Income is one-half of the monthly salary, not a 26-paycheck forecast. Use ‹ and › to change period.
+- Enter any payday in Settings to position the pay periods. Until then they are counted from the 1st of the current month. A period that crosses two months uses each month's own budget, and an edit changes only the month in which that expense is due.
+- Expenses saved before due dates existed have none. They stay out of the Biweekly plan, which shows how many are missing and offers Set due dates to fill them in together.
 - Both period controls are synchronized. Editing always accepts the complete monthly amount.
 - Add Expense creates a planned category. Receipts records actual spending and optionally stores local image/PDF/text attachments of up to 10 MB each.
 - Copy to Next Month copies only the income and budget; existing actual expense records on the destination month are preserved.
@@ -25,7 +29,7 @@ Run `npm run build` and visit http://localhost:8000/planner/ with the server run
 - All data is browser-origin-specific and device-specific; it is not synced with other phones. Clearing browser/site data can delete the database. Export and securely store backups regularly. Backups contain sensitive information and are not encrypted by the app. The app has no access lock; protect the device itself.
 - PWA offline support caches the static app after a successful load. Test your own Safari/Android installation and offline behavior before relying on it.
 
-- Open Reports for monthly history. Selecting a new month starts a copy of the nearest previous plan without its actuals. When there is no earlier plan, the app uses the initial defaults.
+- Open Reports for monthly history. Selecting a new month starts a copy of the nearest previous plan without its actuals. When there is no earlier plan, the app copies the nearest later one, or uses the initial defaults if nothing is saved.
 - Use one editing tab at a time. Each save writes the full budget history and attachments. Concurrent edits can overwrite one another. If saving fails, immediately export the in-memory backup before closing.
 
 ## Verification

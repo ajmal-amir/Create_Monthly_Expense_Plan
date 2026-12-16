@@ -1,5 +1,5 @@
 const PREFIX = "household-planner-" + self.registration.scope;
-const CACHE = PREFIX + "-v2.1";
+const CACHE = PREFIX + "-v2.2";
 const ASSETS = [
   "./",
   "./index.html",

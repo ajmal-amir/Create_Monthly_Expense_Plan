@@ -118,11 +118,22 @@ try {
       await close();
     }
   }
+  const dueLabel = "Due date (day of the month)";
+  assert.ok(await $("#period").isHidden());
   await click(".tabs [data-mode=biweekly]");
+  assert.ok(await $("#period").isVisible());
+  // Nothing has a due date yet, so nothing is due and the gap is reported.
+  assert.equal(await $("#categories tbody tr").count(), 0);
+  assert.match(await $("#undated-text").innerText(), /^23 expenses/);
+  assert.equal(await $("#expenses").innerText(), "$0.00");
   assert.equal(await $("[aria-pressed=true][data-mode=biweekly]").count(), 2);
+  await click(".tabs [data-mode=monthly]");
   await click(".expense-more");
   await button("Edit expense");
   await fill("Monthly budget ($)", "600");
+  await button("Save expense");
+  assert.ok(await $("form:invalid").count(), "due date is required");
+  await page.getByLabel(dueLabel).selectOption("1");
   await button("Save expense");
   assert.equal(
     await $(
@@ -130,7 +141,10 @@ try {
     ).innerText(),
     "$300.00",
   );
-  await click(".mini-tabs [data-mode=monthly]");
+  assert.match(
+    await $("#group-fixed-payments tbody tr:first-child th").innerText(),
+    /Due \w+ 1$/,
+  );
   await page.waitForFunction(() =>
     document.querySelector("#status").textContent.includes("Saved"),
   );
@@ -156,6 +170,7 @@ try {
   await act("add");
   await fill("Category name", "Test");
   await page.getByLabel("Spending group").selectOption("Household and Food");
+  await page.getByLabel(dueLabel).selectOption("15");
   await fill("Monthly budget ($)", "-1");
   await button("Save expense");
   assert.ok(await $("form:invalid").count());
@@ -178,11 +193,11 @@ try {
   await page.getByLabel("Move to").selectOption("Transportation");
   await button("Move expense");
   assert.equal(
-    await $("#group-transportation small").innerText(),
+    await $("#group-transportation .group-label small").innerText(),
     "4 expenses",
   );
   assert.equal(
-    await $("#group-household-and-food small").innerText(),
+    await $("#group-household-and-food .group-label small").innerText(),
     "4 expenses",
   );
   assert.equal(await $("#category-monthly").textContent(), afterAdd);
@@ -337,6 +352,117 @@ try {
   old.categories[0].group = "Utilities";
   assert.deepEqual(await readPlan(), old);
   assert.equal(await $("#category-biweekly").innerText(), "$1.07");
+  // Fixed dates: 14-day periods from Dec 4, including one that crosses the year.
+  const rows = (dates) =>
+    dates.map(([name, amount, dueDay], i) => ({
+      id: "due-" + i,
+      name,
+      amount,
+      dueDay,
+      group: "Utilities",
+      icon: "",
+    }));
+  await act("backup");
+  await restore(
+    JSON.stringify({
+      version: 1,
+      months: {
+        "2026-12": {
+          salary: 200000,
+          categories: rows([
+            ["First", 10000, 4],
+            ["Last", 2000, 17],
+            ["After", 300, 18],
+            ["New year", 40, 2],
+            ["Unset", 5, undefined],
+          ]),
+          receipts: [],
+        },
+      },
+    }),
+  );
+  await $("#month").fill("2026-12");
+  await click(".tabs [data-mode=biweekly]");
+  await click("#set-payday");
+  await fill("Any payday", "2026-12-04");
+  await button("Save settings");
+  assert.ok(await $("#set-payday").isHidden());
+  const names = () =>
+    $("#categories tbody tr").evaluateAll((items) =>
+      items.map((row) => [...row.cells].slice(0, 3).map((c) => c.textContent)),
+    );
+  // The starting period depends on today's date, so step to the one under test.
+  const goTo = async (label) => {
+    for (let i = 0; i < 4; i++) {
+      const current = await $("#period-range").innerText();
+      if (current === label) return;
+      await click(
+        Date.parse(current.split(" – ")[1]) < Date.parse(label.split(" – ")[1])
+          ? "#period-next"
+          : "#period-prev",
+      );
+    }
+    assert.equal(await $("#period-range").innerText(), label);
+  };
+  await goTo("Dec 4 – Dec 17, 2026");
+  assert.deepEqual(await names(), [
+    ["First", "Dec 4", "$100.00"],
+    ["Last", "Dec 17", "$20.00"],
+  ]);
+  for (const id of ["#expenses", "#overview-expenses", "#chart-total"])
+    assert.equal(await $(id).innerText(), "$120.00");
+  assert.equal(await $("#category-biweekly").innerText(), "$120.00");
+  assert.equal(await $("#income").innerText(), "$1,000.00");
+  assert.equal(await $("#remaining").innerText(), "$880.00");
+  await act("reports");
+  assert.match(await $("#dialog").innerText(), /Dec 4 – Dec 17, 2026/);
+  assert.match(await download("Export CSV"), /"2026-12-17"/);
+  await close();
+  for (const width of [1189, 820, 390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    assert.equal(await page.evaluate(() => document.body.scrollWidth), width);
+    await page.screenshot({
+      path: "private/biweekly-" + width + ".png",
+      fullPage: true,
+    });
+  }
+  await click("#set-due-dates");
+  await page.getByLabel("Unset", { exact: true }).selectOption("10");
+  await button("Save due dates");
+  assert.ok(await $("#undated").isHidden());
+  assert.equal(await $("#expenses").innerText(), "$120.05");
+  await click("#period-next");
+  assert.deepEqual(await names(), [["After", "Dec 18", "$3.00"]]);
+  await click("#period-next");
+  assert.equal(await $("#month").inputValue(), "2027-01");
+  assert.deepEqual(await names(), [
+    ["New year", "Jan 2", "$0.40"],
+    ["First", "Jan 4", "$100.00"],
+    ["Unset", "Jan 10", "$0.05"],
+  ]);
+  // With another payday the period crosses months; edits stay in the owning month.
+  await $("#month").fill("2026-12");
+  await act("settings");
+  await fill("Any payday", "2026-12-25");
+  await button("Save settings");
+  await goTo("Dec 25 – Jan 7, 2027");
+  assert.equal(await $("#month").inputValue(), "2026-12");
+  await click('[aria-label="Actions for New year"]');
+  await button("Edit expense");
+  await fill("Monthly budget ($)", "7");
+  await button("Save expense");
+  await act("backup");
+  const spanning = JSON.parse(await download("Export full backup"));
+  await close();
+  assert.equal(spanning.payday, "2026-12-25");
+  assert.deepEqual(
+    ["2026-12", "2027-01"].map(
+      (key) =>
+        spanning.months[key].categories.find((c) => c.name === "New year")
+          .amount,
+    ),
+    [40, 700],
+  );
   const pub = await page.context().newPage();
   pub.setDefaultTimeout(5000);
   pub.on("pageerror", (e) => errors.push(e.message));

@@ -51,16 +51,17 @@ export const money = (n) =>
     n / 100,
   );
 export const sum = (plan) => plan.categories.reduce((a, c) => a + c.amount, 0);
-export function totals(plan, mode) {
+// Pass the expenses due in a pay period to total those in full instead of half the plan.
+export function totals(plan, mode, due) {
   const total = sum(plan);
   const f = mode === "biweekly" ? half : (n) => n;
   const income = f(plan.salary),
-    expenses = f(total);
+    expenses = due ? sum({ categories: due }) : f(total);
   return {
     income,
     expenses,
     remaining: income - expenses,
-    ratio: plan.salary ? total / plan.salary : 0,
+    ratio: !plan.salary ? 0 : due ? expenses / income : total / plan.salary,
   };
 }
 export function groupedExpenses(plan) {
@@ -85,6 +86,39 @@ export function nextMonth(key) {
   const [y, m] = key.split("-").map(Number);
   return localMonth(new Date(y, m, 1));
 }
+const DAY = 86_400_000;
+export const PERIOD_DAYS = 14;
+// Calendar dates are handled as UTC days so daylight saving cannot shift them.
+export const addDays = (date, days) =>
+  new Date(Date.parse(date) + days * DAY).toISOString().slice(0, 10);
+export function periodStart(date, payday) {
+  const days = (Date.parse(date) - Date.parse(payday)) / DAY;
+  const offset = ((days % PERIOD_DAYS) + PERIOD_DAYS) % PERIOD_DAYS;
+  return addDays(date, -offset);
+}
+// Day 31 means the last day in shorter months.
+export function dueDate(month, day) {
+  const [y, m] = month.split("-").map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return month + "-" + String(Math.min(day, last)).padStart(2, "0");
+}
+export const periodMonths = (start) => [
+  ...new Set(
+    [start, addDays(start, PERIOD_DAYS - 1)].map((d) => d.slice(0, 7)),
+  ),
+];
+// A pay period can span two months, so each row records the month that owns it.
+export function dueInPeriod(start, planFor) {
+  const end = addDays(start, PERIOD_DAYS - 1);
+  return periodMonths(start)
+    .flatMap((month) =>
+      planFor(month)
+        .categories.filter((c) => c.dueDay)
+        .map((c) => ({ ...c, month, due: dueDate(month, c.dueDay) })),
+    )
+    .filter((c) => c.due >= start && c.due <= end)
+    .sort((a, b) => a.due.localeCompare(b.due));
+}
 export function copyPlan(plan) {
   return {
     salary: plan.salary,
@@ -95,6 +129,13 @@ export function copyPlan(plan) {
 export const validMonth = (key) => /^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(key);
 const validAmount = (n) =>
   Number.isSafeInteger(n) && n >= 0 && n <= 1_000_000_000;
+export const validDate = (date) =>
+  typeof date === "string" &&
+  /^\d{4}-\d\d-\d\d$/.test(date) &&
+  Number.isFinite(Date.parse(date)) &&
+  new Date(date).toISOString().slice(0, 10) === date;
+const validDueDay = (day) =>
+  day === undefined || (Number.isInteger(day) && day >= 1 && day <= 31);
 const label = (value) => typeof value === "string" && Boolean(value.trim());
 function validFile(file) {
   if (file == null) return true;
@@ -133,7 +174,8 @@ export function validateBackup(data) {
     data?.version !== 1 ||
     !data.months ||
     typeof data.months !== "object" ||
-    Array.isArray(data.months)
+    Array.isArray(data.months) ||
+    (data.payday !== undefined && !validDate(data.payday))
   )
     return false;
   const entries = Object.entries(data.months);
@@ -145,18 +187,18 @@ export function validateBackup(data) {
         validAmount(p?.salary) &&
         validRows(
           p.categories,
-          (c) => GROUPS.includes(expenseGroup(c)) && typeof c.icon === "string",
+          (c) =>
+            GROUPS.includes(expenseGroup(c)) &&
+            typeof c.icon === "string" &&
+            validDueDay(c.dueDay),
         ) &&
         validRows(
           p.receipts,
           (r) =>
             typeof r.category === "string" &&
             typeof r.categoryName === "string" &&
-            typeof r.date === "string" &&
+            validDate(r.date) &&
             r.date.startsWith(month + "-") &&
-            /^\d{4}-\d\d-\d\d$/.test(r.date) &&
-            Number.isFinite(Date.parse(r.date)) &&
-            new Date(r.date).toISOString().slice(0, 10) === r.date &&
             validFile(r.file),
         ),
     )

@@ -10,6 +10,9 @@ import {
   validateBackup,
   nextMonth,
   cents,
+  periodStart,
+  dueDate,
+  dueInPeriod,
 } from "../budget.js";
 test("group totals match whole plan", () => {
   let p = fresh();
@@ -129,4 +132,72 @@ test("legacy rows are grouped exactly once without mutating the saved plan", () 
   p.categories[0].group = "Utilities";
   assert.equal(groupTotals(p).find((g) => g.group === "Utilities").amount, 101);
   assert.equal(sum(p), 606);
+});
+test("pay periods run 14 days from any payday, before or after it", () => {
+  assert.equal(periodStart("2026-12-15", "2026-12-04"), "2026-12-04");
+  assert.equal(periodStart("2026-12-17", "2026-12-04"), "2026-12-04");
+  assert.equal(periodStart("2026-12-18", "2026-12-04"), "2026-12-18");
+  assert.equal(periodStart("2026-12-03", "2026-12-04"), "2026-11-20");
+  // Spans both daylight saving changes.
+  assert.equal(periodStart("2026-12-04", "2026-01-02"), "2026-12-04");
+});
+test("due days clamp to the last day of shorter months", () => {
+  assert.equal(dueDate("2026-02", 31), "2026-02-28");
+  assert.equal(dueDate("2028-02", 30), "2028-02-29");
+  assert.equal(dueDate("2026-12", 5), "2026-12-05");
+});
+test("a pay period includes full amounts due on its days only", () => {
+  const p = {
+    salary: 1001,
+    categories: [4, 3, 17, 18, undefined].map((dueDay, i) => ({
+      id: String(i),
+      amount: 10 ** i,
+      dueDay,
+    })),
+  };
+  const due = dueInPeriod("2026-12-04", () => p);
+  assert.deepEqual(
+    due.map((c) => c.due),
+    ["2026-12-04", "2026-12-17"],
+  );
+  assert.deepEqual(totals(p, "biweekly", due), {
+    income: 501,
+    expenses: 101,
+    remaining: 400,
+    ratio: 101 / 501,
+  });
+});
+test("a pay period crossing months reads each month's own plan", () => {
+  const row = (amount, dueDay) => ({ id: "a" + dueDay, amount, dueDay });
+  const plans = {
+    "2026-12": { categories: [row(1, 31), row(2, 2)] },
+    "2027-01": { categories: [row(4, 31), row(8, 2)] },
+  };
+  assert.deepEqual(
+    dueInPeriod("2026-12-25", (key) => plans[key]).map((c) => [
+      c.month,
+      c.due,
+      c.amount,
+    ]),
+    [
+      ["2026-12", "2026-12-31", 1],
+      ["2027-01", "2027-01-02", 8],
+    ],
+  );
+});
+test("backups accept old rows and reject invalid due days and paydays", () => {
+  const p = fresh();
+  const backup = { version: 1, months: { "2026-12": p } };
+  assert.ok(validateBackup(backup));
+  p.categories[0].dueDay = 31;
+  backup.payday = "2026-12-04";
+  assert.ok(validateBackup(backup));
+  assert.equal(copyPlan(p).categories[0].dueDay, 31);
+  for (const dueDay of [0, 32, 1.5, "5", null]) {
+    p.categories[0].dueDay = dueDay;
+    assert.equal(validateBackup(backup), false);
+  }
+  p.categories[0].dueDay = 1;
+  for (const payday of ["2026-02-30", "", 5, null])
+    assert.equal(validateBackup({ ...backup, payday }), false);
 });

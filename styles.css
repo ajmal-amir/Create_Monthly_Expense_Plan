@@ -159,6 +159,62 @@ main {
   border: 1px solid #c6d6e6;
   background: white;
 }
+[hidden] {
+  display: none !important;
+}
+.period {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  background: #f5fcff;
+  border: 1.5px solid #00a4d6;
+  border-radius: 18px;
+}
+.period-nav {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+.period-nav button {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: #d8e4f4;
+  color: #123253;
+  font-size: 28px;
+  line-height: 1;
+}
+.period-nav small {
+  display: block;
+  color: #456079;
+}
+.period-nav strong {
+  display: block;
+  min-width: 170px;
+  font-size: 18px;
+}
+.period-action {
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 22px;
+  background: var(--blue);
+  color: white;
+  font-size: 14px;
+  font-weight: 700;
+}
+.undated {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  font-size: 14px;
+}
 .card {
   background: linear-gradient(125deg, #fff, #f5f8fd);
   border: 1px solid #e3eaf5;
@@ -989,7 +1045,7 @@ dialog {
   transform: rotate(180deg);
 }
 .group-value,
-.category-total span {
+.category-total > span {
   display: grid;
   gap: 3px;
   font-weight: 500;
@@ -1100,6 +1156,13 @@ dialog {
   text-align: left;
   padding-left: 5px;
 }
+.group-panel .due {
+  display: block;
+  margin-top: 1px;
+  color: #456079;
+  font-size: 12px;
+  font-weight: 500;
+}
 .group-panel thead th:first-child {
   border-radius: 9px 0 0 0;
 }
@@ -1161,7 +1224,7 @@ dialog:has(.expense-options) {
   font-size: clamp(19px, 4cqi, 30px);
   gap: 12px;
 }
-.category-total span {
+.category-total > span {
   padding-left: 3cqi;
   border-left: 1px solid #ffffffb0;
   color: white;
@@ -1190,7 +1253,7 @@ dialog:has(.expense-options) {
   .category-total strong {
     grid-column: 1/-1;
   }
-  .category-total span:first-of-type {
+  .category-total > span:first-of-type {
     border: 0;
     padding: 0;
   }

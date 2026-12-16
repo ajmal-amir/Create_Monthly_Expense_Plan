@@ -79,7 +79,7 @@
         <div class="note">
           ⓘ Switch between Monthly and Biweekly.
           <br />
-          All amounts adjust automatically.
+          Biweekly shows what is due in the pay period.
         </div>
       </div>
       <div class="monthbar">
@@ -89,6 +89,23 @@
         </label>
         <span id="status" role="status">Loading local records…</span>
       </div>
+      <section id="period" class="period" aria-label="Pay period" hidden>
+        <div class="period-nav">
+          <button id="period-prev" aria-label="Previous pay period">‹</button>
+          <div>
+            <small>Due in pay period</small>
+            <strong id="period-range" aria-live="polite"></strong>
+          </div>
+          <button id="period-next" aria-label="Next pay period">›</button>
+        </div>
+        <button id="set-payday" class="period-action">Set your payday</button>
+        <div id="undated" class="undated">
+          <span id="undated-text"></span>
+          <button id="set-due-dates" class="period-action">
+            Set due dates
+          </button>
+        </div>
+      </section>
       <section class="kpis" aria-label="Budget totals">
         <button class="card kpi" data-action="settings">
           <span class="kicon income-icon">
@@ -178,7 +195,7 @@
               <b id="category-monthly"></b>
             </span>
             <span>
-              Biweekly
+              <span id="category-biweekly-label">Biweekly</span>
               <b id="category-biweekly"></b>
             </span>
           </div>

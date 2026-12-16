@@ -15,6 +15,12 @@ import {
   copyPlan,
   validMonth,
   validateBackup,
+  PERIOD_DAYS,
+  addDays,
+  periodStart,
+  periodMonths,
+  dueDate,
+  dueInPeriod,
 } from "./budget.js";
 const $ = (id) => document.getElementById(id),
   E = (tag, text, cls) => {
@@ -28,15 +34,61 @@ let state = { version: 1, months: {} },
   mode = "monthly",
   db,
   ready = false;
-const plan = () =>
-  (state.months[month] ??= copyPlan(
-    state.months[
-      Object.keys(state.months)
-        .filter((k) => k < month)
-        .sort()
-        .at(-1)
-    ] ?? fresh(),
-  ));
+// Read a month without saving it: its own plan, else the nearest earlier or later one.
+function peekPlan(key) {
+  const saved = Object.keys(state.months).sort();
+  return (
+    state.months[key] ??
+    state.months[saved.filter((k) => k < key).at(-1) ?? saved[0]] ??
+    fresh()
+  );
+}
+const plan = (key = month) => (state.months[key] ??= copyPlan(peekPlan(key)));
+
+const today = () =>
+  localMonth() + "-" + String(new Date().getDate()).padStart(2, "0");
+// Any date inside the selected pay period.
+let periodDay = today();
+function currentPeriod() {
+  const payday = state.payday ?? localMonth() + "-01";
+  let start = periodStart(periodDay, payday);
+  if (!periodMonths(start).includes(month)) {
+    periodDay = today().startsWith(month) ? today() : month + "-01";
+    start = periodStart(periodDay, payday);
+  }
+  return start;
+}
+function stepPeriod(direction) {
+  const start = addDays(currentPeriod(), direction * PERIOD_DAYS);
+  const months = periodMonths(start);
+  const target = months.includes(month)
+    ? month
+    : months.at(direction > 0 ? 0 : -1);
+  if (!validMonth(target)) return;
+  periodDay = start;
+  month = target;
+  commit();
+}
+const formatDate = (date, options = { month: "short", day: "numeric" }) =>
+  new Intl.DateTimeFormat("en-US", { ...options, timeZone: "UTC" }).format(
+    new Date(date),
+  );
+const periodLabel = (start) =>
+  formatDate(start) +
+  " – " +
+  formatDate(addDays(start, PERIOD_DAYS - 1), {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+const dueExpenses = () =>
+  mode === "biweekly" ? dueInPeriod(currentPeriod(), peekPlan) : undefined;
+function undatedExpenses() {
+  const rows = periodMonths(currentPeriod()).flatMap((key) =>
+    peekPlan(key).categories.filter((c) => !c.dueDay),
+  );
+  return [...new Map(rows.map((c) => [c.id, c])).values()];
+}
 function openDB() {
   return new Promise((resolve, reject) => {
     const scope = new URL(".", import.meta.url).pathname;
@@ -77,8 +129,9 @@ function save() {
 const percent = (x) => (x * 100).toFixed(1) + "%";
 function render() {
   const p = plan(),
-    t = totals(p, mode),
-    total = sum(p),
+    due = dueExpenses(),
+    t = totals(p, mode, due),
+    total = due ? t.expenses : sum(p),
     ratio = t.ratio,
     used = p.salary ? Math.min(1, ratio) : total ? 1 : 0,
     remaining = 1 - used;
@@ -118,8 +171,9 @@ function render() {
     b.setAttribute("aria-pressed", String(b.dataset.mode === mode));
   });
   $("month").value = month;
-  const groups = groupedExpenses(p);
-  renderGroups(groups, total);
+  renderPeriod();
+  const groups = groupedExpenses(due ? { categories: due } : p);
+  renderGroups(groups, p, due);
   const legend = $("legend");
   legend.replaceChildren();
   let accum = 0,
@@ -138,6 +192,18 @@ function render() {
   $("spending-chart").style.background = total
     ? "conic-gradient(" + stops.join(",") + ")"
     : "#dce6f2";
+}
+function renderPeriod() {
+  $("period").hidden = mode !== "biweekly";
+  if (mode !== "biweekly") return;
+  $("period-range").textContent = periodLabel(currentPeriod());
+  $("set-payday").hidden = Boolean(state.payday);
+  const missing = undatedExpenses().length;
+  $("undated").hidden = !missing;
+  $("undated-text").textContent =
+    missing === 1
+      ? "1 expense has no due date and is not included."
+      : missing + " expenses have no due date and are not included.";
 }
 function button(text, fn, cls = "", label = "") {
   let b = E("button", text, cls);
@@ -281,18 +347,22 @@ function changeExpansion(groups, expand) {
 $("expand-all").onclick = () => changeExpansion(GROUPS, true);
 $("collapse-all").onclick = () => changeExpansion(GROUPS, false);
 
-function moneyPair(amount) {
-  return ["Monthly", "Biweekly"].map((label, i) => {
+function moneyPair(pairs) {
+  return pairs.map(([label, amount]) => {
     const value = E("span", label, "group-value");
-    value.append(E("b", money(i ? half(amount) : amount)));
+    value.append(E("b", money(amount)));
     return value;
   });
 }
-function expenseTable({ group, rows }) {
+function expenseTable({ group, rows }, due) {
   const table = E("table");
   table.setAttribute("aria-label", group + " expenses");
   const head = table.createTHead().insertRow();
-  for (const title of ["Expense", "Monthly", "Biweekly", ""]) {
+  for (const title of [
+    "Expense",
+    ...(due ? ["Due", "Amount"] : ["Monthly", "Biweekly"]),
+    "",
+  ]) {
     const th = E("th", title);
     th.scope = "col";
     if (!title) th.append(E("span", "Actions", "sr-only"));
@@ -303,6 +373,16 @@ function expenseTable({ group, rows }) {
     const row = body.insertRow();
     const name = E("th", c.name);
     name.scope = "row";
+    if (!due)
+      name.append(
+        E(
+          "small",
+          c.dueDay
+            ? "Due " + formatDate(dueDate(month, c.dueDay))
+            : "No due date",
+          "due",
+        ),
+      );
     const actions = E("td");
     const trigger = button(
       "⋮",
@@ -314,14 +394,14 @@ function expenseTable({ group, rows }) {
     actions.append(trigger);
     row.append(
       name,
-      E("td", money(c.amount)),
-      E("td", money(half(c.amount))),
+      E("td", due ? formatDate(c.due) : money(c.amount)),
+      E("td", money(due ? c.amount : half(c.amount))),
       actions,
     );
   }
   return table;
 }
-function groupCard(entry) {
+function groupCard(entry, monthly, due) {
   const { group, amount, rows } = entry;
   const id = "group-" + group.toLowerCase().replaceAll(" ", "-");
   const card = E("article", undefined, "expense-group");
@@ -338,34 +418,58 @@ function groupCard(entry) {
   icon.append(categoryIcon(groupIcons[group]));
   const label = E("span", group, "group-label");
   label.append(
-    E("small", rows.length + (rows.length === 1 ? " expense" : " expenses")),
+    E(
+      "small",
+      rows.length +
+        (due ? " due" : rows.length === 1 ? " expense" : " expenses"),
+    ),
   );
   const chevron = E("span", undefined, "group-chevron");
   chevron.append(categoryIcon("m5 9 7 7 7-7"));
   const values = E("span", undefined, "group-values");
-  values.append(...moneyPair(amount));
+  values.append(
+    ...moneyPair([
+      ["Monthly", monthly],
+      due ? ["Due", amount] : ["Biweekly", half(amount)],
+    ]),
+  );
   toggle.append(icon, label, values, chevron);
   heading.append(toggle);
   const panel = E("div", undefined, "group-panel");
   panel.id = id + "-rows";
   const inner = E("div");
-  inner.append(rows.length ? expenseTable(entry) : E("p", "No expenses yet."));
+  inner.append(
+    rows.length
+      ? expenseTable(entry, due)
+      : E("p", due ? "Nothing due in this pay period." : "No expenses yet."),
+  );
   panel.append(inner);
   card.append(heading, panel);
   return card;
 }
-function renderGroups(groups, total) {
+function renderGroups(groups, p, due) {
+  const monthly = new Map(groupedExpenses(p).map((g) => [g.group, g.amount]));
   const entries = new Map(groups.map((entry) => [entry.group, entry]));
   $("categories").replaceChildren(
     ...groupColumns.map((names) => {
       const column = E("div", undefined, "group-column");
-      column.append(...names.map((name) => groupCard(entries.get(name))));
+      column.append(
+        ...names.map((name) =>
+          groupCard(entries.get(name), monthly.get(name), due),
+        ),
+      );
       return column;
     }),
   );
   updateExpansion();
+  const total = sum(p);
   $("category-monthly").textContent = money(total);
-  $("category-biweekly").textContent = money(half(total));
+  $("category-biweekly-label").textContent = due
+    ? "Due this period"
+    : "Biweekly";
+  $("category-biweekly").textContent = money(
+    due ? sum({ categories: due }) : half(total),
+  );
 }
 function expenseActions(c) {
   show(c.name);
@@ -394,14 +498,48 @@ function moveExpense(c) {
     options: choices,
   });
   submit(form, "Move expense", () => {
-    c.group = target.value;
-    revealGroup(c.group);
+    plan(c.month).categories.find((x) => x.id === c.id).group = target.value;
+    revealGroup(target.value);
     commit();
     close();
   });
   target.focus();
 }
 
+const dueDayOptions = () => [
+  { label: "Choose a day", value: "" },
+  ...Array.from({ length: 31 }, (_, i) => ({
+    label: i === 30 ? "31 (or last day)" : String(i + 1),
+    value: String(i + 1),
+  })),
+];
+function dueDatesDialog() {
+  const form = E("form");
+  show("Set Due Dates").append(form);
+  form.append(
+    E(
+      "p",
+      "Choose the day of the month each expense is due. Saved months where the same expense has no due date are filled in too.",
+    ),
+  );
+  const inputs = undatedExpenses().map((c) => [
+    c.id,
+    field(form, c.name, "select", "", {
+      options: dueDayOptions(),
+      required: false,
+    }),
+  ]);
+  submit(form, "Save due dates", () => {
+    for (const [id, input] of inputs) {
+      if (!input.value) continue;
+      for (const saved of Object.values(state.months))
+        for (const c of saved.categories)
+          if (c.id === id && !c.dueDay) c.dueDay = Number(input.value);
+    }
+    commit();
+    close();
+  });
+}
 function expenseDialog(c) {
   let form = E("form");
   show(c ? "Edit Expense" : "Add Expense").append(form);
@@ -420,12 +558,19 @@ function expenseDialog(c) {
       "Monthly budget ($)",
       "number",
       c ? (c.amount / 100).toFixed(2) : "",
+    ),
+    dueDay = field(
+      form,
+      "Due date (day of the month)",
+      "select",
+      c?.dueDay ?? "",
+      { options: dueDayOptions() },
     );
   if (mode === "biweekly")
     form.append(
       E(
         "p",
-        "Enter the full monthly amount; the biweekly amount is calculated automatically.",
+        "Enter the full monthly amount. It counts in the pay period that contains its due date.",
       ),
     );
   submit(form, "Save expense", () => {
@@ -436,26 +581,32 @@ function expenseDialog(c) {
       amount: cents(amount.value),
       group: group.value,
       icon: c?.icon ?? "▣",
+      dueDay: Number(dueDay.value),
     };
-    if (c)
-      plan().categories = plan().categories.map((x) =>
+    if (c) {
+      const owner = plan(c.month);
+      owner.categories = owner.categories.map((x) =>
         x.id === c.id ? updated : x,
       );
-    else plan().categories.push(updated);
+    } else plan().categories.push(updated);
     revealGroup(updated.group);
     commit();
     close();
   });
 }
 function removeCategory(c) {
+  const key = c.month ?? month;
   if (
     confirm(
       "Remove " +
         c.name +
-        " from this month’s budget? Existing actual expense records will remain.",
+        " from the " +
+        formatDate(key + "-01", { month: "long", year: "numeric" }) +
+        " budget? Existing actual expense records will remain.",
     )
   ) {
-    plan().categories = plan().categories.filter((x) => x.id !== c.id);
+    const owner = plan(key);
+    owner.categories = owner.categories.filter((x) => x.id !== c.id);
     commit();
     if (dialog.open) categoryManager();
   }
@@ -482,26 +633,36 @@ function settings() {
     "number",
     (plan().salary / 100).toFixed(2),
   );
+  let payday = field(form, "Any payday", "date", state.payday ?? "", {
+    required: false,
+  });
   form.append(
     E(
       "p",
-      "Biweekly mode is a half-month allocation, not a 26-paycheck annual forecast. Amounts are rounded to cents for display. Individual rounded halves can differ by a few cents from the rounded total.",
+      "Pay periods run for 14 days from your payday. The Biweekly plan compares half of your monthly salary with the full amount of every expense due in the pay period.",
     ),
   );
   submit(form, "Save settings", () => {
     plan().salary = cents(sal.value);
+    if (payday.value) state.payday = payday.value;
+    else delete state.payday;
     commit();
     close();
   });
 }
 function reports() {
   let p = plan(),
-    t = totals(p, mode),
+    t = totals(p, mode, dueExpenses()),
     actual = p.receipts.reduce((s, r) => s + r.amount, 0);
   show("Budget Reports");
   for (const [k, v] of [
     ["Selected month", month],
-    ["View", mode === "monthly" ? "Monthly" : "Biweekly allocation"],
+    [
+      "View",
+      mode === "monthly"
+        ? "Monthly"
+        : "Pay period " + periodLabel(currentPeriod()),
+    ],
     ["Planned income", money(t.income)],
     ["Planned expenses", money(t.expenses)],
     ["Planned remaining", money(t.remaining)],
@@ -694,6 +855,7 @@ function exportCSV() {
         "Actual amount",
         "Date",
         "Description",
+        "Due date",
       ],
       ...p.categories.map((c) => [
         "Plan",
@@ -703,6 +865,7 @@ function exportCSV() {
         "",
         "",
         "",
+        c.dueDay ? dueDate(month, c.dueDay) : "",
       ]),
       ...p.receipts.map((r) => [
         "Actual",
@@ -712,6 +875,7 @@ function exportCSV() {
         (r.amount / 100).toFixed(2),
         r.date,
         r.name,
+        "",
       ]),
     ];
   exportFile(
@@ -808,6 +972,15 @@ document.querySelectorAll("[data-mode]").forEach(
       }
     }),
 );
+for (const [id, fn] of [
+  ["period-prev", () => stepPeriod(-1)],
+  ["period-next", () => stepPeriod(1)],
+  ["set-payday", settings],
+  ["set-due-dates", dueDatesDialog],
+])
+  $(id).onclick = () => {
+    if (ready) fn();
+  };
 $("month").onchange = () => {
   if (ready && validMonth($("month").value)) {
     month = $("month").value;
