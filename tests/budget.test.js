@@ -13,6 +13,7 @@ import {
   periodStart,
   dueDate,
   dueInPeriod,
+  needsDueDate,
 } from "../budget.js";
 test("group totals match whole plan", () => {
   let p = fresh();
@@ -200,4 +201,33 @@ test("backups accept old rows and reject invalid due days and paydays", () => {
   p.categories[0].dueDay = 1;
   for (const payday of ["2026-02-30", "", 5, null])
     assert.equal(validateBackup({ ...backup, payday }), false);
+});
+test("food and transportation count half in every pay period", () => {
+  const row = (group, amount, dueDay) => ({
+    id: group,
+    name: group,
+    group,
+    amount,
+    dueDay,
+  });
+  const p = {
+    categories: [
+      row("Groceries", 1001),
+      row("Transportation", 300, 5),
+      row("Utilities", 70, 5),
+    ],
+  };
+  const amounts = (start) =>
+    dueInPeriod(start, () => p).map((c) => [c.name, c.amount]);
+  const halves = [
+    ["Groceries", 501],
+    ["Transportation", 150],
+  ];
+  assert.deepEqual(amounts("2026-12-04"), [...halves, ["Utilities", 70]]);
+  assert.deepEqual(amounts("2026-12-18"), halves);
+  // Counted once when the period crosses months.
+  assert.deepEqual(amounts("2026-12-25"), [...halves, ["Utilities", 70]]);
+  assert.equal(p.categories[0].amount, 1001);
+  assert.equal(needsDueDate(p.categories[0]), false);
+  assert.equal(needsDueDate(row("Utilities", 1)), true);
 });

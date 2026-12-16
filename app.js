@@ -21,6 +21,8 @@ import {
   periodMonths,
   dueDate,
   dueInPeriod,
+  recurringLabel,
+  needsDueDate,
 } from "./budget.js";
 const $ = (id) => document.getElementById(id),
   E = (tag, text, cls) => {
@@ -82,10 +84,12 @@ const periodLabel = (start) =>
     year: "numeric",
   });
 const dueExpenses = () =>
-  mode === "biweekly" ? dueInPeriod(currentPeriod(), peekPlan) : undefined;
+  mode === "biweekly"
+    ? dueInPeriod(currentPeriod(), peekPlan, month)
+    : undefined;
 function undatedExpenses() {
   const rows = periodMonths(currentPeriod()).flatMap((key) =>
-    peekPlan(key).categories.filter((c) => !c.dueDay),
+    peekPlan(key).categories.filter(needsDueDate),
   );
   return [...new Map(rows.map((c) => [c.id, c])).values()];
 }
@@ -355,6 +359,7 @@ function moneyPair(pairs) {
   });
 }
 function expenseTable({ group, rows }, due) {
+  const recurring = recurringLabel(group);
   const table = E("table");
   table.setAttribute("aria-label", group + " expenses");
   const head = table.createTHead().insertRow();
@@ -377,16 +382,23 @@ function expenseTable({ group, rows }, due) {
       name.append(
         E(
           "small",
-          c.dueDay
-            ? "Due " + formatDate(dueDate(month, c.dueDay))
-            : "No due date",
+          recurring
+            ? "Due " + recurring.toLowerCase()
+            : c.dueDay
+              ? "Due " + formatDate(dueDate(month, c.dueDay))
+              : "No due date",
           "due",
         ),
       );
     const actions = E("td");
     const trigger = button(
       "⋮",
-      () => expenseActions(c),
+      () => {
+        // Rows can show half an amount; actions need the saved expense.
+        const key = c.month ?? month;
+        const saved = peekPlan(key).categories.find((x) => x.id === c.id);
+        expenseActions({ ...saved, month: key });
+      },
       "expense-more",
       "Actions for " + c.name,
     );
@@ -394,7 +406,7 @@ function expenseTable({ group, rows }, due) {
     actions.append(trigger);
     row.append(
       name,
-      E("td", due ? formatDate(c.due) : money(c.amount)),
+      E("td", due ? (recurring ?? formatDate(c.due)) : money(c.amount)),
       E("td", money(due ? c.amount : half(c.amount))),
       actions,
     );
@@ -566,13 +578,18 @@ function expenseDialog(c) {
       c?.dueDay ?? "",
       { options: dueDayOptions() },
     );
-  if (mode === "biweekly")
-    form.append(
-      E(
-        "p",
-        "Enter the full monthly amount. It counts in the pay period that contains its due date.",
-      ),
-    );
+  const hint = E("p");
+  form.append(hint);
+  const updateDueDay = () => {
+    const recurring = Boolean(recurringLabel(group.value));
+    dueDay.required = !recurring;
+    dueDay.hidden = dueDay.previousElementSibling.hidden = recurring;
+    hint.textContent = recurring
+      ? "Enter the full monthly amount. Half of it counts in every pay period, so no due date is needed."
+      : "Enter the full monthly amount. It counts in the pay period that contains its due date.";
+  };
+  group.onchange = updateDueDay;
+  updateDueDay();
   submit(form, "Save expense", () => {
     if (!name.value.trim()) throw Error("Enter a category name.");
     let updated = {
@@ -581,7 +598,7 @@ function expenseDialog(c) {
       amount: cents(amount.value),
       group: group.value,
       icon: c?.icon ?? "▣",
-      dueDay: Number(dueDay.value),
+      dueDay: Number(dueDay.value) || undefined,
     };
     if (c) {
       const owner = plan(c.month);
@@ -639,7 +656,7 @@ function settings() {
   form.append(
     E(
       "p",
-      "Pay periods run for 14 days from your payday. The Biweekly plan compares half of your monthly salary with the full amount of every expense due in the pay period.",
+      "Pay periods run for 14 days from your payday. The Biweekly plan compares half of your monthly salary with the full amount of every expense due in the pay period, plus half of the monthly Household and Food and Transportation budgets.",
     ),
   );
   submit(form, "Save settings", () => {
@@ -865,7 +882,8 @@ function exportCSV() {
         "",
         "",
         "",
-        c.dueDay ? dueDate(month, c.dueDay) : "",
+        recurringLabel(expenseGroup(c)) ??
+          (c.dueDay ? dueDate(month, c.dueDay) : ""),
       ]),
       ...p.receipts.map((r) => [
         "Actual",

@@ -18,6 +18,14 @@ export function expenseGroup(expense) {
   }
   return expense.group;
 }
+// These groups are bought through the month, so half falls in every pay period.
+const RECURRING = {
+  "Household and Food": "Every payday",
+  Transportation: "Weekly",
+};
+export const recurringLabel = (group) => RECURRING[group];
+const isRecurring = (c) => Boolean(recurringLabel(expenseGroup(c)));
+export const needsDueDate = (c) => !c.dueDay && !isRecurring(c);
 export const COLORS = ["#8551ea", "#2588f8", "#56c62b", "#ffa300", "#f75c96"];
 export const uid = () =>
   globalThis.crypto?.randomUUID?.() ??
@@ -108,16 +116,21 @@ export const periodMonths = (start) => [
   ),
 ];
 // A pay period can span two months, so each row records the month that owns it.
-export function dueInPeriod(start, planFor) {
+// Recurring groups come once, at half their amount, from the selected month.
+export function dueInPeriod(start, planFor, selected = start.slice(0, 7)) {
   const end = addDays(start, PERIOD_DAYS - 1);
-  return periodMonths(start)
+  const recurring = planFor(selected)
+    .categories.filter(isRecurring)
+    .map((c) => ({ ...c, month: selected, amount: half(c.amount) }));
+  const dated = periodMonths(start)
     .flatMap((month) =>
       planFor(month)
-        .categories.filter((c) => c.dueDay)
+        .categories.filter((c) => c.dueDay && !isRecurring(c))
         .map((c) => ({ ...c, month, due: dueDate(month, c.dueDay) })),
     )
     .filter((c) => c.due >= start && c.due <= end)
     .sort((a, b) => a.due.localeCompare(b.due));
+  return [...recurring, ...dated];
 }
 export function copyPlan(plan) {
   return {

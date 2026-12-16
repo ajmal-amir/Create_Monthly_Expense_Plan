@@ -18,8 +18,9 @@ Run `npm run build` and visit http://localhost:8000/planner/ with the server run
 
 ## How it works
 - Monthly is the canonical source of truth. The Monthly plan lists every expense. Its Biweekly column is one-half of the monthly amount, rounded to cents (e.g. $11.01 → $5.51), and its total is rounded from the full monthly total, so rounding differences are expected.
-- Every expense has a due date, stored as a day of the month so it repeats each month. Days 29 to 31 fall on the last day of shorter months.
-- The Biweekly plan lists only the expenses due in the selected 14-day pay period, each at its full amount. Totals, charts and reports follow the same filter. Income is one-half of the monthly salary, not a 26-paycheck forecast. Use ‹ and › to change period.
+- Household and Food and Transportation are bought throughout the month, so they need no due date. Half of each monthly amount counts in every pay period.
+- Every other expense has a due date, stored as a day of the month so it repeats each month. Days 29 to 31 fall on the last day of shorter months.
+- The Biweekly plan lists only the expenses due in the selected 14-day pay period, each at its full amount, plus the halves described above. Totals, charts and reports follow the same filter. Income is one-half of the monthly salary, not a 26-paycheck forecast. Use ‹ and › to change period.
 - Enter any payday in Settings to position the pay periods. Until then they are counted from the 1st of the current month. A period that crosses two months uses each month's own budget, and an edit changes only the month in which that expense is due.
 - Expenses saved before due dates existed have none. They stay out of the Biweekly plan, which shows how many are missing and offers Set due dates to fill them in together.
 - Both period controls are synchronized. Editing always accepts the complete monthly amount.

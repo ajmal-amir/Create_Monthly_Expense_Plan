@@ -122,12 +122,20 @@ try {
   assert.ok(await $("#period").isHidden());
   await click(".tabs [data-mode=biweekly]");
   assert.ok(await $("#period").isVisible());
-  // Nothing has a due date yet, so nothing is due and the gap is reported.
-  assert.equal(await $("#categories tbody tr").count(), 0);
-  assert.match(await $("#undated-text").innerText(), /^23 expenses/);
-  assert.equal(await $("#expenses").innerText(), "$0.00");
+  // Without due dates only food and transportation count, at half.
+  assert.equal(await $("#categories tbody tr").count(), 7);
+  assert.match(await $("#undated-text").innerText(), /^16 expenses/);
+  const groupHalves = () =>
+    $(
+      "#group-household-and-food .group-value b, #group-transportation .group-value b",
+    ).allInnerTexts();
+  const halves = await groupHalves();
   assert.equal(await $("[aria-pressed=true][data-mode=biweekly]").count(), 2);
+  await click("#period-next");
+  assert.deepEqual(await groupHalves(), halves);
+  await click("#period-prev");
   await click(".tabs [data-mode=monthly]");
+  assert.deepEqual(await groupHalves(), halves);
   await click(".expense-more");
   await button("Edit expense");
   await fill("Monthly budget ($)", "600");
@@ -170,7 +178,7 @@ try {
   await act("add");
   await fill("Category name", "Test");
   await page.getByLabel("Spending group").selectOption("Household and Food");
-  await page.getByLabel(dueLabel).selectOption("15");
+  assert.ok(await page.getByLabel(dueLabel).isHidden());
   await fill("Monthly budget ($)", "-1");
   await button("Save expense");
   assert.ok(await $("form:invalid").count());
@@ -451,6 +459,21 @@ try {
   await button("Edit expense");
   await fill("Monthly budget ($)", "7");
   await button("Save expense");
+  // Editing a halved row starts from, and saves, the full monthly amount.
+  await act("add");
+  await fill("Category name", "Fuel");
+  await page.getByLabel("Spending group").selectOption("Transportation");
+  await fill("Monthly budget ($)", "300");
+  await button("Save expense");
+  assert.deepEqual((await names()).at(-1), ["Fuel", "Weekly", "$150.00"]);
+  await click('[aria-label="Actions for Fuel"]');
+  await button("Edit expense");
+  assert.equal(
+    await page.getByLabel("Monthly budget ($)").inputValue(),
+    "300.00",
+  );
+  await button("Save expense");
+  assert.deepEqual((await names()).at(-1), ["Fuel", "Weekly", "$150.00"]);
   await act("backup");
   const spanning = JSON.parse(await download("Export full backup"));
   await close();
