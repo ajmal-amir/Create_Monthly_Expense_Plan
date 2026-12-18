@@ -28,7 +28,7 @@ try {
       document.body.scrollHeight,
       ...Array.from(
         document.querySelectorAll(
-          ".category-card,.group-toggle,.group-panel table,.group-panel td,.allocation,.kpi,.legend-item,.action-buttons",
+          ".store,.store-tracker,.category-card,.group-toggle,.group-panel table,.group-panel td,.allocation,.kpi,.legend-item,.action-buttons",
         ),
         (e) => e.scrollWidth - e.clientWidth,
       ),
@@ -76,6 +76,77 @@ try {
   await click("#expand-all");
   assert.equal(await opened(), 5);
   assert.equal(await $("#expand-all").getAttribute("aria-disabled"), "true");
+  for (const width of [1500, 390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await $(".store-tracker").screenshot({ path: "private/tracker-" + width + ".png", animations: "disabled" });
+  }
+  const groceryCells = $("#group-household-and-food tbody tr").filter({ hasText: "Groceries" }).locator("td");
+  const balances = async () => (await groceryCells.allTextContents()).slice(0, 2)
+    .map(value => Math.round(Number(value.replace(/[$,]/g, "")) * 100));
+  const groceryBefore = await balances();
+  assert.equal(await $(".store").count(), 4);
+  assert.equal(await $(".manage-purchases:disabled").count(), 4);
+  assert.equal(await $(".remove-store svg").count(), 4);
+  await click(".store");
+  await fill("Purchase amount ($)", "12.39");
+  await button("Add purchase");
+  assert.deepEqual(await balances(), groceryBefore.map(n => n - 1239));
+  assert.equal(await $(".store-total b").textContent(), "$12.39");
+  await act("receipts");
+  await button("Delete");
+  await close();
+  assert.deepEqual(await balances(), groceryBefore);
+  await click(".add-store");
+  await fill("Store name or website", "  Example.shop  ");
+  await button("Add store");
+  assert.equal(await $(".store").count(), 5);
+  await click(".store-card:last-child .store");
+  await fill("Purchase amount ($)", "19.95");
+  await fill("Purchase description (optional)", "Online order");
+  await button("Add purchase");
+  assert.deepEqual(await balances(), groceryBefore.map(n => n - 1995));
+  await page.waitForFunction(() => document.querySelector("#status").textContent.includes("Saved"));
+  await page.reload();
+  await page.waitForSelector(".store-card:last-child .store");
+  assert.equal(await $(".store-card:last-child .store b").textContent(), "$19.95");
+  assert.match(await $(".store-card:last-child .store").innerText(), /Example\.shop/);
+  await click(".store-card:last-child .manage-purchases");
+  assert.match(await $(".receipt-row").innerText(), /Example\.shop · Online order/);
+  await button("Edit");
+  await fill("Actual amount ($)", "8.43");
+  await button("Save record");
+  assert.deepEqual(await balances(), groceryBefore.map(n => n - 843));
+  await close();
+  await click(".store-card:last-child .remove-store");
+  assert.equal(await $(".store").count(), 4);
+  assert.deepEqual(await balances(), groceryBefore.map(n => n - 843));
+  await click(".add-store");
+  await button("Restore");
+  assert.equal(await $(".store-card:last-child .store b").textContent(), "$8.43");
+  await click(".store-card:last-child .manage-purchases");
+  await button("Delete");
+  await close();
+  assert.deepEqual(await balances(), groceryBefore);
+  await click('[aria-label="Add purchase at Walmart"]');
+  await fill("Purchase amount ($)", "3.49");
+  await page.getByLabel("Purchase category", { exact: true }).selectOption({ label: "Household Supplies" });
+  await button("Add purchase");
+  assert.deepEqual(await balances(), groceryBefore);
+  assert.equal(await $(".store-total b").textContent(), "$3.49");
+  assert.equal(await $(".store-total progress").evaluate(bar => bar.value), 0);
+  await click('[aria-label="Edit or delete purchases at Walmart"]');
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await $("#dialog").screenshot({ path: "private/purchase-" + width + ".png" });
+    assert.ok(await $(".purchase-summary").evaluate(summary => {
+      const [name, amount] = summary.children;
+      return name.offsetTop === amount.offsetTop &&
+        name.offsetHeight === amount.offsetHeight &&
+        summary.scrollWidth <= summary.clientWidth;
+    }));
+  }
+  await button("Delete");
+  await close();
   await click("#collapse-all");
   assert.equal(await opened(), 0);
   assert.equal(await $("#category-monthly").textContent(), total);
@@ -138,6 +209,16 @@ try {
   assert.deepEqual(await groupHalves(), halves);
   await click(".expense-more");
   await button("Edit expense");
+  const budgetField = page.getByLabel("Monthly budget ($)", { exact: true });
+  const savedBudget = await budgetField.inputValue();
+  await button("Clear Monthly budget ($)");
+  assert.equal(await budgetField.inputValue(), "");
+  assert.ok(await budgetField.evaluate(input => document.activeElement === input));
+  await button("Cancel");
+  await click(".expense-more");
+  await button("Edit expense");
+  assert.equal(await budgetField.inputValue(), savedBudget);
+  await button("Clear Monthly budget ($)");
   await fill("Monthly budget ($)", "600");
   await button("Save expense");
   assert.ok(await $("form:invalid").count(), "due date is required");
@@ -469,7 +550,7 @@ try {
   await click('[aria-label="Actions for Fuel"]');
   await button("Edit expense");
   assert.equal(
-    await page.getByLabel("Monthly budget ($)").inputValue(),
+    await budgetField.inputValue(),
     "300.00",
   );
   await button("Save expense");

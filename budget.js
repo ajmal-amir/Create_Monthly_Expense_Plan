@@ -191,6 +191,16 @@ export function validateBackup(data) {
     (data.payday !== undefined && !validDate(data.payday))
   )
     return false;
+  const custom = data.stores === undefined ? [] : data.stores;
+  if (!Array.isArray(custom) || !custom.every(name =>
+    label(name) && name.length <= 100 && name === cleanStoreName(name)
+  )) return false;
+  const stores = new Set([...STORES, ...custom]);
+  if (new Set(Array.from(stores, storeKey)).size !== STORES.length + custom.length)
+    return false;
+  const removed = data.removedStores ?? [];
+  if (!Array.isArray(removed) || removed.some(name => !stores.has(name)) ||
+      new Set(removed).size !== removed.length) return false;
   const entries = Object.entries(data.months);
   return (
     entries.length > 0 &&
@@ -210,10 +220,41 @@ export function validateBackup(data) {
           (r) =>
             typeof r.category === "string" &&
             typeof r.categoryName === "string" &&
+            (r.store === undefined || stores.has(r.store)) &&
             validDate(r.date) &&
             r.date.startsWith(month + "-") &&
             validFile(r.file),
         ),
     )
   );
+}
+
+export const STORES = ["Restaurant Depot", "Walmart", "Costco", "Aldi"];
+
+export const cleanStoreName = name => name.trim().replace(/\s+/g, " ");
+export const storeKey = name => cleanStoreName(name).toLowerCase();
+export const allStores = state => [...STORES, ...(state.stores ?? [])];
+
+export function storeSpending(months, month, start, stores = STORES) {
+  const end = addDays(start, PERIOD_DAYS - 1);
+  const byStore = Object.fromEntries(stores.map(name => [name, 0]));
+  const byCategory = new Map();
+  let monthly = 0, biweekly = 0;
+  for (const key of new Set([month, ...periodMonths(start)])) {
+    for (const r of months[key]?.receipts ?? []) {
+      if (typeof r.store !== "string" || !Object.hasOwn(byStore, r.store)) continue;
+      const category = byCategory.get(r.category) ?? { monthly: 0, biweekly: 0 };
+      byCategory.set(r.category, category);
+      if (key === month) {
+        category.monthly += r.amount;
+        monthly += r.amount;
+        byStore[r.store] += r.amount;
+      }
+      if (r.date >= start && r.date <= end) {
+        category.biweekly += r.amount;
+        biweekly += r.amount;
+      }
+    }
+  }
+  return { byStore, byCategory, monthly, biweekly };
 }

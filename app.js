@@ -1,5 +1,6 @@
 import {
   GROUPS,
+  allStores, cleanStoreName, storeKey, storeSpending,
   COLORS,
   uid,
   cents,
@@ -252,7 +253,24 @@ function field(form, label, type, value = "", opts = {}) {
   }
   if (type !== "file") input.value = value;
   input.required = opts.required !== false;
-  form.append(l, input);
+  if (type === "number" || type === "text") {
+    const wrapper = E("div", undefined, "clearable-field");
+    const clear = button("×", () => {
+      input.value = "";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.focus();
+    }, "clear-field", "Clear " + label);
+    clear.title = "Clear " + label;
+    const updateClear = () => {
+      clear.hidden = !input.value && !input.validity.badInput;
+    };
+    input.addEventListener("input", updateClear);
+    updateClear();
+    wrapper.append(input, clear);
+    form.append(l, wrapper);
+  } else {
+    form.append(l, input);
+  }
   return input;
 }
 function submit(form, label, fn) {
@@ -358,7 +376,137 @@ function moneyPair(pairs) {
     return value;
   });
 }
-function expenseTable({ group, rows }, due) {
+const storeMarks = [
+  '<circle cx="20" cy="20" r="20" fill="#002f60"/><text x="5" y="27" transform="rotate(-12 20 20)" font-size="20" font-weight="900" fill="#fff4ce">R<tspan fill="#ffd500">D</tspan></text>',
+  '<path d="M20 4v7m0 18v7M6 12l6 3.5m16 9 6 3.5M6 28l6-3.5m16-9 6-3.5" stroke="#ffb900" stroke-linecap="round" stroke-width="5"/>',
+  '<path fill="#e40024" d="M35 6C16-2 3 11 3 24s15 15 25 11l3-11c-12 6-18-2-11-8 4-3 8-2 12 1Z"/>',
+  '<rect x="3" y="2" width="34" height="36" rx="5" stroke="#ffbf00" stroke-width="3" fill="#e31c24"/><rect x="6" y="5" width="28" height="30" rx="2" fill="#002868"/><path d="M10 22l6-14m-3 14 6-14m-3 14 6-14m-3 14 6-14m-2 9h5l2 5m-8-2h5" stroke="#00c9fa" stroke-width="1.6" fill="none"/><text x="8" y="32" font-size="10" font-weight="900" fill="white">ALDI</text>',
+];
+
+function removeStore(store) {
+  if (!confirm("Remove " + store + " from all months? Past purchases will still count toward your balances and remain in Receipts. You can restore the store under Add store or website.")) return;
+  (state.removedStores ??= []).push(store);
+  commit();
+}
+
+function showStore(store) {
+  state.removedStores = (state.removedStores ?? []).filter(name => name !== store);
+  close();
+  commit();
+  Array.from(document.querySelectorAll(".store")).find(card =>
+    card.dataset.store === store
+  )?.focus();
+}
+
+function addStore() {
+  const form = E("form");
+  show("Add store or website").append(form);
+  const input = field(form, "Store name or website", "text");
+  input.maxLength = 100;
+  input.placeholder = "e.g. Target or Amazon.com";
+  form.append(E("small", "This store will be available in every month."));
+  submit(form, "Add store", () => {
+    const name = cleanStoreName(input.value);
+    if (!name) throw Error("Enter a store name or website.");
+    const existing = allStores(state).find(store => storeKey(store) === storeKey(name));
+    if (existing && !state.removedStores?.includes(existing))
+      throw Error("This store is already in your tracker.");
+    if (!existing) (state.stores ??= []).push(name);
+    showStore(existing ?? name);
+  });
+  if (state.removedStores?.length) {
+    content.append(E("h3", "Removed stores"));
+    for (const store of state.removedStores) {
+      const row = E("div", undefined, "receipt-row");
+      row.append(E("strong", store), button("Restore", () => showStore(store)));
+      content.append(row);
+    }
+  }
+  input.focus();
+}
+
+function addPurchase(store, grocery, start) {
+  const form = E("form");
+  show("Add purchase · " + store).append(form);
+  const amount = field(form, "Purchase amount ($)", "number");
+  amount.min = "0.01";
+  const first = month + "-01";
+  const date = field(form, "Purchase date", "date");
+  date.min = first;
+  date.max = addDays(nextMonth(month) + "-01", -1);
+  date.value = today().startsWith(month) && periodStart(today(), state.payday ?? localMonth() + "-01") === start
+    ? today() : start > first ? start : first;
+  const description = field(form, "Purchase description (optional)", "text", "", { required: false });
+  const category = field(form, "Purchase category", "select", grocery.id, {
+    options: plan().categories.map(c => ({ label: c.name, value: c.id })),
+  });
+  form.append(E("small", "Household and Food purchases reduce the selected row’s balances. All purchases appear in Receipts."));
+  submit(form, "Add purchase", () => {
+    plan().receipts.push({
+      id: uid(), store, name: description.value.trim() || store, amount: cents(amount.value),
+      category: category.value, categoryName: category.selectedOptions[0].textContent, date: date.value,
+    });
+    close();
+    commit();
+  });
+  amount.focus();
+}
+
+let trackerOpen = true;
+function storeTracker(grocery, spent, start) {
+  const tracker = E("details", undefined, "store-tracker");
+  tracker.open = trackerOpen;
+  tracker.ontoggle = () => { trackerOpen = tracker.open; };
+  const header = E("summary");
+  const title = E("strong", "Store Expense Tracker");
+  const stores = allStores(state);
+  const visible = stores.filter(store => !state.removedStores?.includes(store));
+  const purchased = new Set(plan().receipts.map(r => r.store));
+  const food = spent.byCategory.get(grocery.id)?.monthly ?? 0;
+  const mixed = food !== spent.monthly;
+  title.append(E("small", visible.length > 4 ? visible.length + " stores and websites" : visible.join(", ")));
+  header.append(categoryIcon("M3 10h18l-2 10H5ZM6 10l4-7m8 7-4-7M2 10h20"),
+    title, E("b", (mixed ? "Groceries " : "") + money(food) + " / " + money(grocery.amount)));
+  const grid = E("div", undefined, "store-grid");
+  stores.forEach((store, i) => {
+    if (!visible.includes(store)) return;
+    const item = E("div", undefined, "store-card");
+    const card = button("", () => addPurchase(store, grocery, start), "store", "Add purchase at " + store);
+    card.dataset.store = store;
+    const brand = E("span", undefined, "store-brand");
+    // Static local artwork only.
+    if (storeMarks[i]) brand.innerHTML = '<svg aria-hidden="true" viewBox="0 0 40 40">' + storeMarks[i] + '</svg>';
+    else brand.append(categoryIcon("M3 10v11h18V10M2 10l2-7h16l2 7M2 10q2 5 5 0 2 5 5 0 2 5 5 0 3 5 5 0M9 21v-6h6v6"));
+    brand.append(E("strong", store));
+    card.append(brand, E("b", money(spent.byStore[store])));
+    const tools = E("div", undefined, "store-tools");
+    const edit = button("", () => receipts(store), "manage-purchases", "Edit or delete purchases at " + store);
+    edit.disabled = !purchased.has(store);
+    edit.title = edit.disabled ? "No purchases this month" : "Edit or delete purchases";
+    edit.append(categoryIcon("M15 5l4 4M4 16l13-13a1.4 1.4 0 0 1 2 0l2 2a1.4 1.4 0 0 1 0 2L8 20l-5 1Z"));
+    const remove = button("", () => removeStore(store), "remove-store", "Remove store " + store);
+    remove.title = "Remove store";
+    remove.append(categoryIcon("M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"));
+    tools.append(edit, remove);
+    item.append(tools, card);
+    grid.append(item);
+  });
+  const footer = E("div", "Total Store Purchases", "store-total");
+  const bar = E("progress");
+  bar.max = grocery.amount || 1;
+  bar.value = food;
+  bar.setAttribute("aria-label", "Monthly grocery budget used");
+  const percent = grocery.amount ? Math.round(100 * food / grocery.amount) + "%"
+    : food ? "Over budget" : "0%";
+  footer.append(E("b", money(spent.monthly)), bar, E("strong", percent));
+  if (mixed) footer.append(E("small", "Progress shows grocery spending only."));
+  tracker.append(header, grid, button("＋ Add store or website", addStore, "add-store"), footer, E("small", "Biweekly balance · " + periodLabel(start)));
+  if (state.removedStores?.some(store => purchased.has(store)))
+    tracker.append(button("View purchases from removed stores", () => receipts(null), "add-store"));
+  return tracker;
+}
+
+function expenseTable({ group, rows }, due, spent) {
   const recurring = recurringLabel(group);
   const table = E("table");
   table.setAttribute("aria-label", group + " expenses");
@@ -390,6 +538,11 @@ function expenseTable({ group, rows }, due) {
           "due",
         ),
       );
+    const purchased = spent?.byCategory.get(c.id);
+    const monthly = c.amount - (purchased?.monthly ?? 0);
+    const biweekly = (due ? c.amount : half(c.amount)) - (purchased?.biweekly ?? 0);
+    if (purchased?.monthly || purchased?.biweekly)
+      name.append(E("small", "Remaining", "due"));
     const actions = E("td");
     const trigger = button(
       "⋮",
@@ -406,8 +559,8 @@ function expenseTable({ group, rows }, due) {
     actions.append(trigger);
     row.append(
       name,
-      E("td", due ? (recurring ?? formatDate(c.due)) : money(c.amount)),
-      E("td", money(due ? c.amount : half(c.amount))),
+      E("td", due ? (recurring ?? formatDate(c.due)) : money(monthly)),
+      E("td", money(biweekly)),
       actions,
     );
   }
@@ -415,6 +568,14 @@ function expenseTable({ group, rows }, due) {
 }
 function groupCard(entry, monthly, due) {
   const { group, amount, rows } = entry;
+  const grocery = group === "Household and Food" && plan().categories.find(
+    c => expenseGroup(c) === group && c.name.trim().toLowerCase() === "groceries",
+  );
+  const start = grocery && currentPeriod();
+  const spent = grocery ? storeSpending(state.months, month, start, allStores(state)) : null;
+  const deductions = (period) => spent
+    ? rows.reduce((total, c) => total + (spent.byCategory.get(c.id)?.[period] ?? 0), 0)
+    : 0;
   const id = "group-" + group.toLowerCase().replaceAll(" ", "-");
   const card = E("article", undefined, "expense-group");
   card.id = id;
@@ -441,8 +602,8 @@ function groupCard(entry, monthly, due) {
   const values = E("span", undefined, "group-values");
   values.append(
     ...moneyPair([
-      ["Monthly", monthly],
-      due ? ["Due", amount] : ["Biweekly", half(amount)],
+      ["Monthly", monthly - deductions("monthly")],
+      [due ? "Due" : "Biweekly", (due ? amount : half(amount)) - deductions("biweekly")],
     ]),
   );
   toggle.append(icon, label, values, chevron);
@@ -452,9 +613,10 @@ function groupCard(entry, monthly, due) {
   const inner = E("div");
   inner.append(
     rows.length
-      ? expenseTable(entry, due)
+      ? expenseTable(entry, due, spent)
       : E("p", due ? "Nothing due in this pay period." : "No expenses yet."),
   );
+  if (grocery) inner.append(storeTracker(grocery, spent, start));
   panel.append(inner);
   card.append(heading, panel);
   return card;
@@ -723,7 +885,7 @@ function reports() {
       }),
   );
 }
-function receiptDialog(existing) {
+function receiptDialog(existing, filter) {
   let form = E("form");
   show(
     existing ? "Edit Receipt / Actual Expense" : "Record Actual Expense",
@@ -800,11 +962,12 @@ function receiptDialog(existing) {
         p.categories.find((c) => c.id === cat.value)?.name ?? "Other",
       date: date.value,
       file: attachment,
+      store: existing?.store,
     };
     if (existing) p.receipts = p.receipts.map((x) => (x.id === r.id ? r : x));
     else p.receipts.push(r);
     commit();
-    receipts();
+    receipts(filter);
   });
 }
 function download(href, name) {
@@ -813,26 +976,34 @@ function download(href, name) {
   a.download = name;
   a.click();
 }
-function receipts() {
-  show("Receipts & Actual Expenses");
-  content.append(
-    button("＋ Record actual expense", () => receiptDialog(), "green"),
-  );
-  if (!plan().receipts.length)
+function receiptDescription(r) {
+  return r.store && r.store !== r.name ? r.store + " · " + r.name : r.name;
+}
+function receipts(filter) {
+  const removed = filter === null;
+  const records = plan().receipts.filter(r => removed
+    ? state.removedStores?.includes(r.store)
+    : filter === undefined || r.store === filter);
+  show(removed ? "Removed store purchases" : filter ? filter + " purchases" : "Receipts & Actual Expenses");
+  if (filter === undefined)
+    content.append(button("＋ Record actual expense", () => receiptDialog(), "green"));
+  if (!records.length)
     content.append(E("p", "No actual expenses recorded for this month."));
-  for (const r of [...plan().receipts].sort((a, b) =>
+  for (const r of records.sort((a, b) =>
     b.date.localeCompare(a.date),
   )) {
     let row = E("div", undefined, "receipt-row");
+    const summary = E("strong", undefined, "purchase-summary");
+    summary.append(E("span", receiptDescription(r)), E("span", money(r.amount)));
     row.append(
-      E("strong", r.name + " · " + money(r.amount)),
-      E("small", r.date + " · " + r.categoryName),
-      button("Edit", () => receiptDialog(r)),
+      summary,
+      E("small", r.date + " · " + r.categoryName, "purchase-details"),
+      button("Edit", () => receiptDialog(r, filter)),
       button("Delete", () => {
         if (confirm("Delete this actual expense and its receipt?")) {
           plan().receipts = plan().receipts.filter((x) => x.id !== r.id);
           commit();
-          receipts();
+          receipts(filter);
         }
       }),
     );
@@ -843,7 +1014,7 @@ function receipts() {
           if (confirm("Remove attachment only?")) {
             delete r.file;
             commit();
-            receipts();
+            receipts(filter);
           }
         }),
       );
@@ -892,7 +1063,7 @@ function exportCSV() {
         "",
         (r.amount / 100).toFixed(2),
         r.date,
-        r.name,
+        receiptDescription(r),
         "",
       ]),
     ];

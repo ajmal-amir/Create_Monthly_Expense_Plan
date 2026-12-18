@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   fresh,
+  storeSpending,
   totals,
   sum,
   half,
@@ -230,4 +231,34 @@ test("food and transportation count half in every pay period", () => {
   assert.equal(p.categories[0].amount, 1001);
   assert.equal(needsDueDate(p.categories[0]), false);
   assert.equal(needsDueDate(row("Utilities", 1)), true);
+});
+
+test("store purchases use calendar month and inclusive 14-day window independently", () => {
+  const months = {
+    "2026-01": { receipts: [
+      {store: "Aldi", date: "2026-01-24", amount: 101},
+      {store: "Aldi", date: "2026-01-25", amount: 209},
+      {date: "2026-01-25", amount: 700},
+    ] },
+    "2026-02": { receipts: [
+      {store: "Costco", date: "2026-02-07", amount: 399},
+      {store: "Walmart", date: "2026-02-08", amount: 100},
+    ] },
+  };
+  const result = storeSpending(months, "2026-01", "2026-01-25");
+  assert.equal(result.monthly, 310);
+  assert.equal(result.byStore.Aldi, 310);
+  assert.equal(result.biweekly, 608);
+});
+
+test("custom stores survive backup validation and reject duplicate or missing stores", () => {
+  const plan = fresh();
+  plan.receipts.push({
+    id: "order", store: "Example.shop", name: "Order", amount: 1995,
+    date: "2026-01-03", category: "food", categoryName: "Groceries",
+  });
+  const backup = { version: 1, months: { "2026-01": plan }, stores: ["Example.shop"] };
+  assert.ok(validateBackup(JSON.parse(JSON.stringify(backup))));
+  for (const stores of [[], ["Example.shop", "ALDI"], ["Example.shop", "example.shop"], null])
+    assert.equal(validateBackup({ ...backup, stores }), false);
 });
