@@ -228,6 +228,15 @@ export function periodBalances(state, start, planFor, selected) {
   result.rows = dueInPeriod(start, planFor, selected).map(c => {
     const variable = ["variable", "weekly", "daily"].includes(allocation(c));
     const schedule = allocationSchedule(c, start);
+    if (schedule.length) {
+      const edit = state.scheduleEdits?.find(e => e.start === start &&
+        e.category === c.id && e.amounts.length === schedule.length);
+      schedule.forEach((slot, index) => {
+        slot.defaultAmount = slot.amount;
+        slot.amount = edit?.amounts[index] ?? slot.defaultAmount;
+      });
+      c.amount = sum({ categories: schedule });
+    }
     const key = JSON.stringify([start, c.id, c.due ?? "payday"]);
     const completed = !variable && paid.has(key);
     let spent = 0;
@@ -301,6 +310,10 @@ function validRows(rows, check) {
 export function validateBackup(data) {
   if (
     data?.version !== 1 ||
+    (data.scheduleEdits !== undefined && (!Array.isArray(data.scheduleEdits) ||
+      !data.scheduleEdits.every(e => validDate(e?.start) && label(e.category) &&
+        Array.isArray(e.amounts) && [2, PERIOD_DAYS].includes(e.amounts.length) &&
+        e.amounts.every(n => n === null || validAmount(n))))) ||
     (data.payments !== undefined && (!Array.isArray(data.payments) ||
       !data.payments.every(label))) ||
     !data.months ||

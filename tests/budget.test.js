@@ -336,3 +336,26 @@ test("split transportation keeps receipts and allocates every cent by week and d
   assert.equal(parking.remaining, 4700);
   assert.equal(period.remaining, 10700);
 });
+
+test("dated edits update period totals once and preserve monthly plans and receipts", () => {
+  const categories = ["Fuel", "Parking"].map(name => ({
+    id: name, name, group: "Transportation", amount: 2800, icon: "",
+  }));
+  const plan = { salary: 0, categories, receipts: [
+    { id: "receipt", name: "Gas", category: "Fuel", categoryName: "Fuel", date: "2026-12-01", amount: 500 },
+  ] };
+  const start = "2026-12-01";
+  const state = { version: 1, months: { "2026-12": plan }, scheduleEdits: [
+    { start, category: "Fuel", amounts: [1100, null] },
+    { start, category: "Parking", amounts: [0, ...Array(13).fill(null)] },
+  ] };
+  assert.ok(validateBackup(JSON.parse(JSON.stringify(state))));
+  const period = periodBalances(state, start, () => plan);
+  assert.equal(period.scheduled, 3100);
+  assert.equal(period.remaining, 2600);
+  assert.equal(period.rows[0].schedule[0].spent, 500);
+  assert.equal(periodBalances(state, "2026-12-15", () => plan).scheduled, 2800);
+  assert.equal(sum(plan), 5600);
+  state.scheduleEdits[0].amounts[0] = -1;
+  assert.equal(validateBackup(state), false);
+});

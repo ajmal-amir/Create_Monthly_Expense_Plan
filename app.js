@@ -510,6 +510,58 @@ function storeTracker(grocery, spent, start, periodBudget) {
   return tracker;
 }
 
+const slotDates = slot => formatDate(slot.start) +
+  (slot.start === slot.end ? "" : " – " + formatDate(slot.end));
+
+function editAllocations(c) {
+  const start = c.schedule[0].start;
+  const form = E("form");
+  show("Edit " + c.name + " allocations").append(form);
+  const total = E("strong");
+  total.setAttribute("aria-live", "polite");
+  form.append(E("p", periodLabel(start) + ". Changes apply only to this pay period. Your monthly budget and purchases stay the same."), total);
+  const grid = E("div", undefined, "schedule-fields");
+  form.append(grid);
+  const fields = c.schedule.map(slot => {
+    const cell = E("div");
+    grid.append(cell);
+    return field(cell, slotDates(slot) + " ($)", "number", (slot.amount / 100).toFixed(2));
+  });
+  const refresh = () => {
+    try {
+      total.textContent = "Period total " + money(fields.reduce((n, input) => n + cents(input.value), 0));
+    } catch {
+      total.textContent = "Enter a valid amount for each date.";
+    }
+  };
+  form.oninput = refresh;
+  refresh();
+  form.append(button("Restore default amounts", () => {
+    fields.forEach((input, i) => {
+      input.value = (c.schedule[i].defaultAmount / 100).toFixed(2);
+      input.dispatchEvent(new Event("input"));
+    });
+    refresh();
+  }, "edit-allocations"));
+  submit(form, "Save allocations", () => {
+    const amounts = fields.map((input, i) => {
+      const value = cents(input.value);
+      return value === c.schedule[i].defaultAmount ? null : value;
+    });
+    const edits = (state.scheduleEdits ?? []).filter(e => e.start !== start ||
+      e.category !== c.id || e.amounts.length !== amounts.length);
+    if (amounts.some(n => n !== null)) edits.push({ start, category: c.id, amounts });
+    state.scheduleEdits = edits;
+    close();
+    commit();
+    const details = [...document.querySelectorAll("details[data-schedule]")].find(el => el.dataset.schedule === c.id);
+    if (details) {
+      details.open = true;
+      details.querySelector("button").focus({ preventScroll: true });
+    }
+  });
+}
+
 function expenseTable({ group, rows }, due, spent, assigned, updateDue) {
   const table = E("table");
   table.setAttribute("aria-label", group + " expenses");
@@ -549,9 +601,11 @@ function expenseTable({ group, rows }, due, spent, assigned, updateDue) {
       ? sum({ categories: matches }) : outstanding(matches);
     if (due && c.schedule.length) {
       const details = E("details", undefined, "due");
-      details.append(E("summary", "Allocation details"));
+      details.dataset.schedule = c.id;
+      details.append(E("summary", "Allocation details"),
+        button("Edit allocations", () => editAllocations(c), "edit-allocations", "Edit " + c.name + " allocations"));
       for (const slot of c.schedule) {
-        const dates = formatDate(slot.start) + (slot.start === slot.end ? "" : " – " + formatDate(slot.end));
+        const dates = slotDates(slot);
         details.append(E("div", dates + " · " + money(slot.amount) +
           (slot.spent ? " · Spent " + money(slot.spent) : "")));
       }
@@ -650,7 +704,10 @@ function groupCard(entry, monthly, due, assigned) {
   chevron.append(categoryIcon("m5 9 7 7 7-7"));
   const household = group === "Household and Food";
   const periodBudget = sum({ categories: assigned });
-  const dueAmount = household ? periodBudget : outstanding(assigned);
+  // Store purchases draw from the shared payday budget, even when one row is over.
+  const dueAmount = household
+    ? Math.max(0, periodBudget - (spent?.biweekly ?? 0))
+    : outstanding(assigned);
   const values = E("span", undefined, "group-values");
   values.append(
     ...moneyPair([

@@ -1518,3 +1518,18 @@ dialog:has(.expense-options) {
   border-width: 0 2px 2px 0;
   transform: rotate(45deg);
 }
+
+.schedule-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(135px, 100%), 1fr));
+  gap: 0 12px;
+}
+.edit-allocations {
+  background: #e8f0fa;
+  color: #154c91;
+  border-radius: 9px;
+  padding: 9px;
+  margin-block: 6px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
