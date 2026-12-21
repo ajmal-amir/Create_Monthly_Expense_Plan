@@ -22,6 +22,7 @@ const isMaintenance = c => expenseGroup(c) === "Transportation" &&
   /^vehicle maintenance$/i.test(c.name.trim());
 
 export function allocation(c) {
+  if (expenseGroup(c) === "Household and Food") return "variable";
   if (c.allocation) return c.allocation;
   if (isMaintenance(c)) return "halfPayday";
   const group = expenseGroup(c);
@@ -29,8 +30,7 @@ export function allocation(c) {
     if (/^fuel$/i.test(c.name.trim())) return "weekly";
     if (/^parking$/i.test(c.name.trim())) return "daily";
   }
-  if (group === "Household and Food" ||
-      (group === "Transportation" && /^fuel (?:and|&) parking$/i.test(c.name.trim())))
+  if (group === "Transportation" && /^fuel (?:and|&) parking$/i.test(c.name.trim()))
     return "variable";
   return "monthly";
 }
@@ -72,6 +72,7 @@ export function splitTransportation(state, current) {
 }
 
 export const recurringLabel = c => {
+  if (expenseGroup(c) === "Household and Food") return "Every payday";
   if (allocation(c) === "weekly") return "Weekly";
   if (allocation(c) === "daily") return "Daily";
   if (["halfPayday", "payday"].includes(allocation(c))) return "Every payday";
@@ -105,25 +106,6 @@ export const fresh = () => ({
   })),
   receipts: [],
 });
-// Apply the local household plan once to matching rows, keeping receipt IDs.
-export function alignHousehold(plan, template) {
-  const household = c => expenseGroup(c) === "Household and Food";
-  const target = template.categories.filter(household);
-  const rows = plan.categories.filter(household);
-  if (!target.some(c => c.name === "Miscellaneous expenses" && c.amount > 0) ||
-      rows.length !== target.length) return;
-  const normalize = name => name.trim().toLowerCase().replace(" and ", " & ");
-  const matches = target.map(c => rows.find(row => normalize(row.name) === normalize(c.name) ||
-    (c.name === "Miscellaneous expenses" && row.name === "Medical and Dental")));
-  if (matches.some(row => !row) || new Set(matches).size !== target.length) return;
-  matches.forEach((row, i) => {
-    row.amount = target[i].amount;
-    if (row.name === "Medical and Dental") row.name = target[i].name;
-    row.allocation = "variable";
-    delete row.periodAmount;
-  });
-}
-
 export const half = (n) => Math.round(n / 2);
 export const money = (n) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(
@@ -190,7 +172,8 @@ export const periodMonths = (start) => [
 export function dueInPeriod(start, planFor, selected = start.slice(0, 7)) {
   const end = addDays(start, PERIOD_DAYS - 1);
   const recurring = planFor(selected).categories.filter(recurringLabel)
-    .map(c => ({ ...c, month: selected, amount: allocation(c) === "halfPayday" ? half(c.amount) : (c.periodAmount ?? half(c.amount)) }));
+    .map(c => ({ ...c, month: selected, amount: expenseGroup(c) === "Household and Food" || allocation(c) === "halfPayday"
+      ? half(c.amount) : (c.periodAmount ?? half(c.amount)) }));
   const dated = periodMonths(start).flatMap(month =>
     planFor(month).categories.filter(c => c.dueDay && !recurringLabel(c))
       .map(c => ({ ...c, month, due: dueDate(month, c.dueDay),

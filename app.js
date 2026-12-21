@@ -7,7 +7,7 @@ import {
   fresh,
   allocation,
   applyMaintenanceSchedule,
-  alignHousehold,
+  half,
   splitTransportation,
   money,
   sum,
@@ -460,7 +460,7 @@ function addPurchase(store, grocery, start) {
 }
 
 let trackerOpen = true;
-function storeTracker(grocery, spent, start, periodBudget) {
+function storeTracker(grocery, spent, start) {
   const tracker = E("details", undefined, "store-tracker");
   tracker.open = trackerOpen;
   tracker.ontoggle = () => { trackerOpen = tracker.open; };
@@ -469,9 +469,11 @@ function storeTracker(grocery, spent, start, periodBudget) {
   const stores = allStores(state);
   const visible = stores.filter(store => !state.removedStores?.includes(store));
   const purchased = new Set(plan().receipts.map(r => r.store));
+  const food = spent.byCategory.get(grocery.id)?.monthly ?? 0;
+  const mixed = food !== spent.monthly;
   title.append(E("small", visible.length > 4 ? visible.length + " stores and websites" : visible.join(", ")));
   header.append(categoryIcon("M3 10h18l-2 10H5ZM6 10l4-7m8 7-4-7M2 10h20"),
-    title, E("b", money(spent.biweekly) + " / " + money(periodBudget)));
+    title, E("b", (mixed ? "Groceries " : "") + money(food) + " / " + money(grocery.amount)));
   const grid = E("div", undefined, "store-grid");
   stores.forEach((store, i) => {
     if (!visible.includes(store)) return;
@@ -483,7 +485,7 @@ function storeTracker(grocery, spent, start, periodBudget) {
     if (storeMarks[i]) brand.innerHTML = '<svg aria-hidden="true" viewBox="0 0 40 40">' + storeMarks[i] + '</svg>';
     else brand.append(categoryIcon("M3 10v11h18V10M2 10l2-7h16l2 7M2 10q2 5 5 0 2 5 5 0 2 5 5 0 3 5 5 0M9 21v-6h6v6"));
     brand.append(E("strong", store));
-    card.append(brand, E("b", money(spent.periodByStore[store])));
+    card.append(brand, E("b", money(spent.byStore[store])));
     const tools = E("div", undefined, "store-tools");
     const edit = button("", () => receipts(store), "manage-purchases", "Edit or delete purchases at " + store);
     edit.disabled = !purchased.has(store);
@@ -498,12 +500,13 @@ function storeTracker(grocery, spent, start, periodBudget) {
   });
   const footer = E("div", "Total Store Purchases", "store-total");
   const bar = E("progress");
-  bar.max = periodBudget || 1;
-  bar.value = spent.biweekly;
-  bar.setAttribute("aria-label", "Store purchases compared with Household and Food budget for this period");
-  const percent = periodBudget ? (100 * spent.biweekly / periodBudget).toFixed(2) + "%"
-    : spent.biweekly ? "No budget" : "0%";
-  footer.append(E("b", money(spent.biweekly)), bar, E("strong", percent));
+  bar.max = grocery.amount || 1;
+  bar.value = food;
+  bar.setAttribute("aria-label", "Monthly grocery budget used");
+  const percent = grocery.amount ? Math.round(100 * food / grocery.amount) + "%"
+    : food ? "Over budget" : "0%";
+  footer.append(E("b", money(spent.monthly)), bar, E("strong", percent));
+  if (mixed) footer.append(E("small", "Progress shows grocery spending only."));
   tracker.append(header, grid, button("＋ Add store or website", addStore, "add-store"), footer, E("small", "Biweekly balance · " + periodLabel(start)));
   if (state.removedStores?.some(store => purchased.has(store)))
     tracker.append(button("View purchases from removed stores", () => receipts(null), "add-store"));
@@ -563,12 +566,13 @@ function editAllocations(c) {
 }
 
 function expenseTable({ group, rows }, due, spent, assigned, updateDue) {
+  const household = group === "Household and Food";
   const table = E("table");
   table.setAttribute("aria-label", group + " expenses");
   const head = table.createTHead().insertRow();
   for (const title of [
     "Expense",
-    ...(due ? ["Due", "Balance"] : ["Monthly", "Biweekly"]),
+    ...(due ? ["Due", household ? "Amount" : "Balance"] : ["Monthly", "Biweekly"]),
     "",
   ]) {
     const th = E("th", title);
@@ -595,10 +599,12 @@ function expenseTable({ group, rows }, due, spent, assigned, updateDue) {
         ),
       );
     const purchased = spent?.byCategory.get(c.id);
-    const monthly = c.amount;
-    const matches = assigned.filter(x => x.id === c.id && x.month === month);
-    const biweekly = due ? c.remaining : group === "Household and Food"
-      ? sum({ categories: matches }) : outstanding(matches);
+    const monthly = c.amount - (purchased?.monthly ?? 0);
+    const biweekly = household
+      ? (due ? c.amount : half(c.amount)) - (purchased?.biweekly ?? 0)
+      : due ? c.remaining : outstanding(assigned.filter(x => x.id === c.id && x.month === month));
+    if (purchased?.monthly || purchased?.biweekly)
+      name.append(E("small", "Remaining", "due"));
     if (due && c.schedule.length) {
       const details = E("details", undefined, "due");
       details.dataset.schedule = c.id;
@@ -643,12 +649,8 @@ function expenseTable({ group, rows }, due, spent, assigned, updateDue) {
         if (shift) window.scrollBy(0, shift);
       };
     }
-    if (due && c.spent)
+    if (!household && due && c.spent)
       name.append(E("small", c.over ? "Over by " + money(c.over) : "Spent " + money(c.spent), "due"));
-    if (!due && purchased?.monthly) {
-      const left = monthly - purchased.monthly;
-      name.append(E("small", money(Math.abs(left)) + (left < 0 ? " over this month" : " left this month"), "due"));
-    }
     const actions = E("td");
     const trigger = button(
       "⋮",
@@ -703,16 +705,17 @@ function groupCard(entry, monthly, due, assigned) {
   const chevron = E("span", undefined, "group-chevron");
   chevron.append(categoryIcon("m5 9 7 7 7-7"));
   const household = group === "Household and Food";
-  const periodBudget = sum({ categories: assigned });
-  // Store purchases draw from the shared payday budget, even when one row is over.
+  const deductions = (period) => spent
+    ? rows.reduce((total, c) => total + (spent.byCategory.get(c.id)?.[period] ?? 0), 0)
+    : 0;
   const dueAmount = household
-    ? Math.max(0, periodBudget - (spent?.biweekly ?? 0))
+    ? (due ? amount : half(amount)) - deductions("biweekly")
     : outstanding(assigned);
   const values = E("span", undefined, "group-values");
   values.append(
     ...moneyPair([
-      ["Monthly", monthly],
-      [household ? "Every payday" : due ? "Due" : "Biweekly", dueAmount],
+      ["Monthly", monthly - deductions("monthly")],
+      [due ? "Due" : "Biweekly", dueAmount],
     ]),
   );
   toggle.append(icon, label, values, chevron);
@@ -729,7 +732,7 @@ function groupCard(entry, monthly, due, assigned) {
       : E("p", due ? "Nothing due in this pay period." : "No expenses yet."),
   );
   if (grocery) {
-    inner.append(storeTracker(grocery, spent, start, periodBudget));
+    inner.append(storeTracker(grocery, spent, start));
   }
   panel.append(inner);
   card.append(heading, panel);
@@ -871,13 +874,17 @@ function expenseDialog(c) {
   const hint = E("p");
   form.append(hint);
   const updateFields = () => {
-    const dated = ["monthly", "custom"].includes(method.value);
+    const household = group.value === "Household and Food";
+    method.hidden = method.previousElementSibling.hidden = household;
+    const dated = !household && ["monthly", "custom"].includes(method.value);
     dueDay.required = dated;
     dueDay.hidden = dueDay.previousElementSibling.hidden = !dated;
-    payment.required = ["payday", "custom"].includes(method.value);
-    payment.disabled = ["monthly", "halfPayday", "weekly", "daily"].includes(method.value);
+    payment.required = !household && ["payday", "custom"].includes(method.value);
+    payment.disabled = household || ["monthly", "halfPayday", "weekly", "daily"].includes(method.value);
     payment.parentElement.hidden = payment.parentElement.previousElementSibling.hidden = payment.disabled;
-    hint.textContent = {
+    hint.textContent = household
+      ? "Enter the full monthly amount. Half of it counts in every pay period, so no due date is needed."
+      : {
       monthly: "The full monthly amount is due in the period containing the due date.",
       weekly: "Half the monthly budget is split across two weeks starting on payday.",
       daily: "Half the monthly budget is split across the 14 days starting on payday.",
@@ -903,7 +910,7 @@ function expenseDialog(c) {
       group: group.value,
       icon: c?.icon ?? "▣",
       dueDay: Number(dueDay.value) || undefined,
-      allocation: method.value,
+      allocation: group.value === "Household and Food" ? undefined : method.value,
       periodAmount: !payment.disabled && payment.value ? cents(payment.value) : undefined,
     };
     if (c) {
@@ -1226,10 +1233,6 @@ function exportCSV() {
   );
 }
 function initializeSchedules() {
-  if (state.householdSchedule !== 1) {
-    alignHousehold(plan(localMonth()), fresh());
-    state.householdSchedule = 1;
-  }
   if (state.maintenanceSchedule === 1 && state.transportSplit === 1) return;
   plan(localMonth());
   applyMaintenanceSchedule(state, localMonth());
