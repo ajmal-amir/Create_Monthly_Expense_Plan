@@ -18,14 +18,19 @@ export function expenseGroup(expense) {
   }
   return expense.group;
 }
-// These groups are bought through the month, so half falls in every pay period.
-const RECURRING = {
-  "Household and Food": "Every payday",
-  Transportation: "Weekly",
+export function allocation(c) {
+  if (c.allocation) return c.allocation;
+  const group = expenseGroup(c);
+  if (group === "Household and Food" ||
+      (group === "Transportation" && /^fuel(?: (?:and|&) parking)?$/i.test(c.name.trim())))
+    return "variable";
+  return "monthly";
+}
+export const recurringLabel = c => {
+  if (allocation(c) === "payday") return "Every payday";
+  if (allocation(c) === "variable") return "Variable";
 };
-export const recurringLabel = (group) => RECURRING[group];
-const isRecurring = (c) => Boolean(recurringLabel(expenseGroup(c)));
-export const needsDueDate = (c) => !c.dueDay && !isRecurring(c);
+export const needsDueDate = c => !c.dueDay && !recurringLabel(c);
 export const COLORS = ["#8551ea", "#2588f8", "#56c62b", "#ffa300", "#f75c96"];
 export const uid = () =>
   globalThis.crypto?.randomUUID?.() ??
@@ -64,12 +69,12 @@ export function totals(plan, mode, due) {
   const total = sum(plan);
   const f = mode === "biweekly" ? half : (n) => n;
   const income = f(plan.salary),
-    expenses = due ? sum({ categories: due }) : f(total);
+    expenses = mode === "biweekly" ? sum({ categories: due ?? [] }) : total;
   return {
     income,
     expenses,
     remaining: income - expenses,
-    ratio: !plan.salary ? 0 : due ? expenses / income : total / plan.salary,
+    ratio: income ? expenses / income : 0,
   };
 }
 export function groupedExpenses(plan) {
@@ -116,22 +121,45 @@ export const periodMonths = (start) => [
   ),
 ];
 // A pay period can span two months, so each row records the month that owns it.
-// Recurring groups come once, at half their amount, from the selected month.
 export function dueInPeriod(start, planFor, selected = start.slice(0, 7)) {
   const end = addDays(start, PERIOD_DAYS - 1);
-  const recurring = planFor(selected)
-    .categories.filter(isRecurring)
-    .map((c) => ({ ...c, month: selected, amount: half(c.amount) }));
-  const dated = periodMonths(start)
-    .flatMap((month) =>
-      planFor(month)
-        .categories.filter((c) => c.dueDay && !isRecurring(c))
-        .map((c) => ({ ...c, month, due: dueDate(month, c.dueDay) })),
-    )
-    .filter((c) => c.due >= start && c.due <= end)
+  const recurring = planFor(selected).categories.filter(recurringLabel)
+    .map(c => ({ ...c, month: selected, amount: allocation(c) === "payday" ? c.periodAmount : (c.periodAmount ?? half(c.amount)) }));
+  const dated = periodMonths(start).flatMap(month =>
+    planFor(month).categories.filter(c => c.dueDay && !recurringLabel(c))
+      .map(c => ({ ...c, month, due: dueDate(month, c.dueDay),
+        amount: allocation(c) === "custom" ? c.periodAmount : c.amount })))
+    .filter(c => c.due >= start && c.due <= end)
     .sort((a, b) => a.due.localeCompare(b.due));
   return [...recurring, ...dated];
 }
+
+export function periodBalances(state, start, planFor, selected) {
+  const end = addDays(start, PERIOD_DAYS - 1);
+  const spending = new Map();
+  for (const month of periodMonths(start))
+    for (const r of state.months[month]?.receipts ?? [])
+      if (r.date >= start && r.date <= end)
+        spending.set(r.category, (spending.get(r.category) ?? 0) + r.amount);
+  const paid = new Set(state.payments ?? []);
+  const result = { scheduled: 0, completed: 0, spent: 0, over: 0, remaining: 0 };
+  result.rows = dueInPeriod(start, planFor, selected).map(c => {
+    const variable = allocation(c) === "variable";
+    const key = JSON.stringify([start, c.id, c.due ?? "payday"]);
+    const completed = !variable && paid.has(key);
+    const spent = variable ? spending.get(c.id) ?? 0 : 0;
+    const over = Math.max(0, spent - c.amount);
+    const remaining = completed ? 0 : Math.max(0, c.amount - spent);
+    result.scheduled += c.amount;
+    result.completed += completed ? c.amount : 0;
+    result.spent += spent;
+    result.over += over;
+    result.remaining += remaining;
+    return { ...c, variable, key, completed, spent, over, remaining };
+  });
+  return result;
+}
+
 export function copyPlan(plan) {
   return {
     salary: plan.salary,
@@ -185,6 +213,8 @@ function validRows(rows, check) {
 export function validateBackup(data) {
   if (
     data?.version !== 1 ||
+    (data.payments !== undefined && (!Array.isArray(data.payments) ||
+      !data.payments.every(label))) ||
     !data.months ||
     typeof data.months !== "object" ||
     Array.isArray(data.months) ||
@@ -213,7 +243,11 @@ export function validateBackup(data) {
           (c) =>
             GROUPS.includes(expenseGroup(c)) &&
             typeof c.icon === "string" &&
-            validDueDay(c.dueDay),
+            validDueDay(c.dueDay) &&
+            (c.allocation === undefined || ["monthly", "custom", "variable", "payday"].includes(c.allocation)) &&
+            (c.periodAmount === undefined || validAmount(c.periodAmount)) &&
+            (!["custom", "payday"].includes(c.allocation) || validAmount(c.periodAmount)) &&
+            (c.allocation !== "custom" || !!c.dueDay),
         ) &&
         validRows(
           p.receipts,
@@ -238,6 +272,7 @@ export const allStores = state => [...STORES, ...(state.stores ?? [])];
 export function storeSpending(months, month, start, stores = STORES) {
   const end = addDays(start, PERIOD_DAYS - 1);
   const byStore = Object.fromEntries(stores.map(name => [name, 0]));
+  const periodByStore = { ...byStore };
   const byCategory = new Map();
   let monthly = 0, biweekly = 0;
   for (const key of new Set([month, ...periodMonths(start)])) {
@@ -251,10 +286,11 @@ export function storeSpending(months, month, start, stores = STORES) {
         byStore[r.store] += r.amount;
       }
       if (r.date >= start && r.date <= end) {
+        periodByStore[r.store] += r.amount;
         category.biweekly += r.amount;
         biweekly += r.amount;
       }
     }
   }
-  return { byStore, byCategory, monthly, biweekly };
+  return { byStore, periodByStore, byCategory, monthly, biweekly };
 }

@@ -47,6 +47,6 @@ if (
   process.argv[1] &&
   pathToFileURL(process.argv[1]).href === import.meta.url
 ) {
-  await serve(8000);
-  console.log("Local planner http://localhost:8000");
+  await serve(8001);
+  console.log("Local planner http://localhost:8001");
 }

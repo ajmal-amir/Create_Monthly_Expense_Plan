@@ -14,6 +14,7 @@ import {
   periodStart,
   dueDate,
   dueInPeriod,
+  periodBalances,
   needsDueDate,
 } from "../budget.js";
 test("group totals match whole plan", () => {
@@ -54,14 +55,14 @@ test("parse cents with no silent precision loss", () => {
   for (const bad of ["", " ", null, "1e2", "0.001", NaN, 10000001])
     assert.throws(() => cents(bad));
 });
-test("round the aggregate once and subtract displayed halves", () => {
+test("unscheduled expenses never count toward biweekly totals", () => {
   const p = { salary: 101, categories: [{ amount: 1 }, { amount: 3 }] };
   assert.equal(half(3), 2);
-  assert.equal(totals(p, "biweekly").remaining, 49);
-  assert.equal(totals(p, "biweekly").expenses, 2);
+  assert.equal(totals(p, "biweekly").remaining, 51);
+  assert.equal(totals(p, "biweekly").expenses, 0);
   p.categories[0].amount = 107;
   assert.equal(totals(p, "monthly").remaining, -9);
-  assert.equal(totals(p, "biweekly").remaining, -4);
+  assert.equal(totals(p, "biweekly").remaining, 51);
 });
 test("empty plans and zero income", () => {
   assert.deepEqual(totals({ salary: 0, categories: [] }, "monthly"), {
@@ -203,7 +204,7 @@ test("backups accept old rows and reject invalid due days and paydays", () => {
   for (const payday of ["2026-02-30", "", 5, null])
     assert.equal(validateBackup({ ...backup, payday }), false);
 });
-test("food and transportation count half in every pay period", () => {
+test("food and fuel count half in every pay period", () => {
   const row = (group, amount, dueDay) => ({
     id: group,
     name: group,
@@ -214,7 +215,7 @@ test("food and transportation count half in every pay period", () => {
   const p = {
     categories: [
       row("Groceries", 1001),
-      row("Transportation", 300, 5),
+      { ...row("Transportation", 300), name: "Fuel and Parking" },
       row("Utilities", 70, 5),
     ],
   };
@@ -222,7 +223,7 @@ test("food and transportation count half in every pay period", () => {
     dueInPeriod(start, () => p).map((c) => [c.name, c.amount]);
   const halves = [
     ["Groceries", 501],
-    ["Transportation", 150],
+    ["Fuel and Parking", 150],
   ];
   assert.deepEqual(amounts("2026-12-04"), [...halves, ["Utilities", 70]]);
   assert.deepEqual(amounts("2026-12-18"), halves);
@@ -248,6 +249,8 @@ test("store purchases use calendar month and inclusive 14-day window independent
   const result = storeSpending(months, "2026-01", "2026-01-25");
   assert.equal(result.monthly, 310);
   assert.equal(result.byStore.Aldi, 310);
+  assert.equal(result.periodByStore.Aldi, 209);
+  assert.equal(result.periodByStore.Costco, 399);
   assert.equal(result.biweekly, 608);
 });
 
@@ -261,4 +264,31 @@ test("custom stores survive backup validation and reject duplicate or missing st
   assert.ok(validateBackup(JSON.parse(JSON.stringify(backup))));
   for (const stores of [[], ["Example.shop", "ALDI"], ["Example.shop", "example.shop"], null])
     assert.equal(validateBackup({ ...backup, stores }), false);
+});
+
+test("transportation transactions, scheduled payments and payday contributions", () => {
+  const categories = [
+    { id: "fuel", name: "Fuel and Parking", group: "Transportation", amount: 30000 },
+    { id: "car", name: "Vehicle Maintenance", group: "Transportation", amount: 12000, dueDay: 8 },
+    { id: "wash", name: "Car Wash", group: "Transportation", amount: 2000 },
+    { id: "save", name: "Savings", group: "Family and Savings", amount: 20000, allocation: "payday", periodAmount: 6500 },
+    { id: "custom", name: "Bill", group: "Utilities", amount: 3000, allocation: "custom", periodAmount: 1700, dueDay: 15 },
+  ];
+  const receipts = [4000, 1000].map(amount => ({ amount, category: "fuel", date: "2026-12-14" }));
+  const plan = { categories, receipts };
+  const state = { months: { "2026-12": plan } };
+  const period = (day = "01") => periodBalances(state, "2026-12-" + day, () => plan);
+  assert.ok(needsDueDate(categories[2]));
+  assert.equal(period().scheduled, 33500);
+  assert.equal(period().remaining, 28500);
+  assert.equal(period().rows.find(c => c.id === "fuel").remaining, 10000);
+  state.payments = period().rows.filter(c => !c.variable).map(c => c.key);
+  assert.equal(period().completed, 18500);
+  assert.equal(period().remaining, 10000);
+  assert.equal(period("15").remaining, 23200);
+  receipts.push({ category: "fuel", amount: 11000, date: "2026-12-01" });
+  assert.equal(period().over, 1000);
+  assert.equal(period().remaining, 0);
+  state.payments = [];
+  assert.equal(period().remaining, 18500);
 });
