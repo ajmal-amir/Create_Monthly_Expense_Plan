@@ -6,6 +6,9 @@ import {
   cents,
   fresh,
   allocation,
+  applyMaintenanceSchedule,
+  alignHousehold,
+  splitTransportation,
   money,
   sum,
   totals,
@@ -457,7 +460,7 @@ function addPurchase(store, grocery, start) {
 }
 
 let trackerOpen = true;
-function storeTracker(grocery, spent, start, dueAmount) {
+function storeTracker(grocery, spent, start, periodBudget) {
   const tracker = E("details", undefined, "store-tracker");
   tracker.open = trackerOpen;
   tracker.ontoggle = () => { trackerOpen = tracker.open; };
@@ -468,7 +471,7 @@ function storeTracker(grocery, spent, start, dueAmount) {
   const purchased = new Set(plan().receipts.map(r => r.store));
   title.append(E("small", visible.length > 4 ? visible.length + " stores and websites" : visible.join(", ")));
   header.append(categoryIcon("M3 10h18l-2 10H5ZM6 10l4-7m8 7-4-7M2 10h20"),
-    title, E("b", money(spent.biweekly) + " / " + money(dueAmount)));
+    title, E("b", money(spent.biweekly) + " / " + money(periodBudget)));
   const grid = E("div", undefined, "store-grid");
   stores.forEach((store, i) => {
     if (!visible.includes(store)) return;
@@ -495,11 +498,11 @@ function storeTracker(grocery, spent, start, dueAmount) {
   });
   const footer = E("div", "Total Store Purchases", "store-total");
   const bar = E("progress");
-  bar.max = dueAmount || 1;
+  bar.max = periodBudget || 1;
   bar.value = spent.biweekly;
-  bar.setAttribute("aria-label", "Store purchases compared with Household and Food due this period");
-  const percent = dueAmount ? Math.round(100 * spent.biweekly / dueAmount) + "%"
-    : spent.biweekly ? "Nothing due" : "0%";
+  bar.setAttribute("aria-label", "Store purchases compared with Household and Food budget for this period");
+  const percent = periodBudget ? (100 * spent.biweekly / periodBudget).toFixed(2) + "%"
+    : spent.biweekly ? "No budget" : "0%";
   footer.append(E("b", money(spent.biweekly)), bar, E("strong", percent));
   tracker.append(header, grid, button("＋ Add store or website", addStore, "add-store"), footer, E("small", "Biweekly balance · " + periodLabel(start)));
   if (state.removedStores?.some(store => purchased.has(store)))
@@ -507,7 +510,7 @@ function storeTracker(grocery, spent, start, dueAmount) {
   return tracker;
 }
 
-function expenseTable({ group, rows }, due, spent, assigned) {
+function expenseTable({ group, rows }, due, spent, assigned, updateDue) {
   const table = E("table");
   table.setAttribute("aria-label", group + " expenses");
   const head = table.createTHead().insertRow();
@@ -540,29 +543,58 @@ function expenseTable({ group, rows }, due, spent, assigned) {
         ),
       );
     const purchased = spent?.byCategory.get(c.id);
-    const monthly = c.amount - (purchased?.monthly ?? 0);
-    const biweekly = due ? c.remaining : outstanding(assigned.filter(x => x.id === c.id && x.month === month));
+    const monthly = c.amount;
+    const matches = assigned.filter(x => x.id === c.id && x.month === month);
+    const biweekly = due ? c.remaining : group === "Household and Food"
+      ? sum({ categories: matches }) : outstanding(matches);
+    if (due && c.schedule.length) {
+      const details = E("details", undefined, "due");
+      details.append(E("summary", "Allocation details"));
+      for (const slot of c.schedule) {
+        const dates = formatDate(slot.start) + (slot.start === slot.end ? "" : " – " + formatDate(slot.end));
+        details.append(E("div", dates + " · " + money(slot.amount) +
+          (slot.spent ? " · Spent " + money(slot.spent) : "")));
+      }
+      name.append(details);
+    }
     if (due && !c.variable) {
       const check = E("input", undefined, "payment-check");
       check.type = "checkbox";
       check.checked = c.completed;
       check.setAttribute("aria-label", "Paid " + c.name);
+      const paidLabel = E("small", "Paid " + money(c.amount), "due");
+      const showPayment = payment => {
+        row.classList.toggle("paid", payment.completed);
+        if (payment.completed) name.append(paidLabel);
+        else paidLabel.remove();
+      };
+      name.prepend(check);
+      showPayment(c);
       check.onchange = () => {
+        const top = check.getBoundingClientRect().top;
         const payments = new Set(state.payments ?? []);
         if (check.checked) payments.add(c.key);
         else payments.delete(c.key);
         state.payments = [...payments];
-        commit();
+        // Keep the active checkbox and expanded panels mounted while totals change.
+        save();
+        const period = balances();
+        const payment = period.rows.find(item => item.key === c.key);
+        showPayment(payment);
+        row.cells[2].textContent = money(payment.remaining);
+        renderPeriod(period);
+        $("category-biweekly").textContent = money(period.remaining);
+        updateDue(outstanding(period.rows.filter(item => expenseGroup(item) === group)));
+        const shift = check.getBoundingClientRect().top - top;
+        if (shift) window.scrollBy(0, shift);
       };
-      name.prepend(check);
-      if (c.completed) {
-        row.classList.add("paid");
-        name.append(E("small", "Paid " + money(c.amount), "due"));
-      }
     }
     if (due && c.spent)
       name.append(E("small", c.over ? "Over by " + money(c.over) : "Spent " + money(c.spent), "due"));
-    if (!due && purchased?.monthly) name.append(E("small", "Remaining", "due"));
+    if (!due && purchased?.monthly) {
+      const left = monthly - purchased.monthly;
+      name.append(E("small", money(Math.abs(left)) + (left < 0 ? " over this month" : " left this month"), "due"));
+    }
     const actions = E("td");
     const trigger = button(
       "⋮",
@@ -593,9 +625,6 @@ function groupCard(entry, monthly, due, assigned) {
   );
   const start = grocery && currentPeriod();
   const spent = grocery ? storeSpending(state.months, month, start, allStores(state)) : null;
-  const deductions = (period) => spent
-    ? rows.reduce((total, c) => total + (spent.byCategory.get(c.id)?.[period] ?? 0), 0)
-    : 0;
   const id = "group-" + group.toLowerCase().replaceAll(" ", "-");
   const card = E("article", undefined, "expense-group");
   card.id = id;
@@ -619,12 +648,14 @@ function groupCard(entry, monthly, due, assigned) {
   );
   const chevron = E("span", undefined, "group-chevron");
   chevron.append(categoryIcon("m5 9 7 7 7-7"));
-  const dueAmount = outstanding(assigned);
+  const household = group === "Household and Food";
+  const periodBudget = sum({ categories: assigned });
+  const dueAmount = household ? periodBudget : outstanding(assigned);
   const values = E("span", undefined, "group-values");
   values.append(
     ...moneyPair([
-      ["Monthly", monthly - deductions("monthly")],
-      [due ? "Due" : "Biweekly", dueAmount],
+      ["Monthly", monthly],
+      [household ? "Every payday" : due ? "Due" : "Biweekly", dueAmount],
     ]),
   );
   toggle.append(icon, label, values, chevron);
@@ -632,12 +663,17 @@ function groupCard(entry, monthly, due, assigned) {
   const panel = E("div", undefined, "group-panel");
   panel.id = id + "-rows";
   const inner = E("div");
+  const updateDue = remaining => {
+    if (!household) values.lastElementChild.querySelector("b").textContent = money(remaining);
+  };
   inner.append(
     rows.length
-      ? expenseTable(entry, due, spent, assigned)
+      ? expenseTable(entry, due, spent, assigned, updateDue)
       : E("p", due ? "Nothing due in this pay period." : "No expenses yet."),
   );
-  if (grocery) inner.append(storeTracker(grocery, spent, start, dueAmount));
+  if (grocery) {
+    inner.append(storeTracker(grocery, spent, start, periodBudget));
+  }
   panel.append(inner);
   card.append(heading, panel);
   return card;
@@ -765,7 +801,10 @@ function expenseDialog(c) {
   const method = field(form, "Allocation", "select", c ? allocation(c) : defaultMethod(), {
     options: [
       { value: "monthly", label: "Monthly scheduled payment" },
+      { value: "halfPayday", label: "Every payday · half the monthly budget" },
       { value: "payday", label: "Every payday" },
+      { value: "weekly", label: "Weekly variable budget" },
+      { value: "daily", label: "Daily variable budget" },
       { value: "variable", label: "Variable budget" },
       { value: "custom", label: "Custom payment on due day" },
     ],
@@ -779,11 +818,14 @@ function expenseDialog(c) {
     dueDay.required = dated;
     dueDay.hidden = dueDay.previousElementSibling.hidden = !dated;
     payment.required = ["payday", "custom"].includes(method.value);
-    payment.disabled = method.value === "monthly";
+    payment.disabled = ["monthly", "halfPayday", "weekly", "daily"].includes(method.value);
     payment.parentElement.hidden = payment.parentElement.previousElementSibling.hidden = payment.disabled;
     hint.textContent = {
       monthly: "The full monthly amount is due in the period containing the due date.",
+      weekly: "Half the monthly budget is split across two weeks starting on payday.",
+      daily: "Half the monthly budget is split across the 14 days starting on payday.",
       variable: "Leave the payment amount blank for half the monthly budget each payday, or enter a per-period budget. Record purchases in Receipts.",
+      halfPayday: "Half the monthly budget is due every payday. Check off each transfer separately.",
       payday: "Enter the amount due every payday.",
       custom: "Enter the payment amount for the selected day of the month. The monthly budget stays separate.",
     }[method.value];
@@ -1126,6 +1168,19 @@ function exportCSV() {
     "text/csv",
   );
 }
+function initializeSchedules() {
+  if (state.householdSchedule !== 1) {
+    alignHousehold(plan(localMonth()), fresh());
+    state.householdSchedule = 1;
+  }
+  if (state.maintenanceSchedule === 1 && state.transportSplit === 1) return;
+  plan(localMonth());
+  applyMaintenanceSchedule(state, localMonth());
+  if (state.transportSplit !== 1) {
+    splitTransportation(state, localMonth());
+    state.transportSplit = 1;
+  }
+}
 function backup() {
   show("Backup / Export");
   content.append(
@@ -1150,6 +1205,7 @@ function backup() {
         state = data;
         if (!state.months[month])
           month = Object.keys(state.months).sort().at(-1);
+        initializeSchedules();
         commit();
         close();
       }
@@ -1242,6 +1298,7 @@ try {
   db = null;
   $("status").textContent = "Storage unavailable — backup before closing";
 }
+initializeSchedules();
 ready = true;
 render();
 save();

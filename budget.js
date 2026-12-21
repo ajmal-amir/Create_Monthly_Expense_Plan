@@ -10,7 +10,7 @@ export const GROUPS = [
 export function expenseGroup(expense) {
   if (expense.group === "Groceries") return "Household and Food";
   if (expense.group === "Other") {
-    return /^(Household Supplies|Medical and Dental|Clothing (?:&|and) School Supplies)$/i.test(
+    return /^(Household Supplies|Medical and Dental|Miscellaneous expenses|Clothing (?:&|and) School Supplies)$/i.test(
       expense.name.trim(),
     )
       ? "Household and Food"
@@ -18,16 +18,63 @@ export function expenseGroup(expense) {
   }
   return expense.group;
 }
+const isMaintenance = c => expenseGroup(c) === "Transportation" &&
+  /^vehicle maintenance$/i.test(c.name.trim());
+
 export function allocation(c) {
   if (c.allocation) return c.allocation;
+  if (isMaintenance(c)) return "halfPayday";
   const group = expenseGroup(c);
+  if (group === "Transportation") {
+    if (/^fuel$/i.test(c.name.trim())) return "weekly";
+    if (/^parking$/i.test(c.name.trim())) return "daily";
+  }
   if (group === "Household and Food" ||
-      (group === "Transportation" && /^fuel(?: (?:and|&) parking)?$/i.test(c.name.trim())))
+      (group === "Transportation" && /^fuel (?:and|&) parking$/i.test(c.name.trim())))
     return "variable";
   return "monthly";
 }
+// Apply the new savings schedule once, preserving earlier months and future edits.
+export function applyMaintenanceSchedule(state, current) {
+  if (state.maintenanceSchedule === 1) return;
+  for (const [month, plan] of Object.entries(state.months)) {
+    for (const c of plan.categories.filter(isMaintenance)) {
+      if (month < current) c.allocation ??= "monthly";
+      else c.allocation = "halfPayday";
+    }
+  }
+  state.maintenanceSchedule = 1;
+}
+
+// Keep earlier months intact. Reuse the category link for fuel and give
+// parking a consistent ID across months so crossing payday windows work.
+export function splitTransportation(state, current) {
+  const parkingIds = new Map();
+  for (const [month, plan] of Object.entries(state.months)) {
+    if (month < current) continue;
+    const index = plan.categories.findIndex(c => expenseGroup(c) === "Transportation" &&
+      /^fuel (?:and|&) parking$/i.test(c.name.trim()));
+    if (index < 0) continue;
+    const original = plan.categories[index];
+    if (!parkingIds.has(original.id)) parkingIds.set(original.id, uid());
+    const amount = Math.round(original.amount * 2 / 3);
+    const fuel = { ...original, name: "Fuel", amount, allocation: "weekly", periodAmount: undefined };
+    const parking = { id: parkingIds.get(original.id), name: "Parking", icon: "P",
+      group: "Transportation", amount: original.amount - amount, allocation: "daily" };
+    plan.categories.splice(index, 1, fuel, parking);
+    for (const receipt of plan.receipts) {
+      if (receipt.category !== original.id) continue;
+      const category = /\bparking\b/i.test(receipt.name) ? parking : fuel;
+      receipt.category = category.id;
+      receipt.categoryName = category.name;
+    }
+  }
+}
+
 export const recurringLabel = c => {
-  if (allocation(c) === "payday") return "Every payday";
+  if (allocation(c) === "weekly") return "Weekly";
+  if (allocation(c) === "daily") return "Daily";
+  if (["halfPayday", "payday"].includes(allocation(c))) return "Every payday";
   if (allocation(c) === "variable") return "Variable";
 };
 export const needsDueDate = c => !c.dueDay && !recurringLabel(c);
@@ -58,6 +105,25 @@ export const fresh = () => ({
   })),
   receipts: [],
 });
+// Apply the local household plan once to matching rows, keeping receipt IDs.
+export function alignHousehold(plan, template) {
+  const household = c => expenseGroup(c) === "Household and Food";
+  const target = template.categories.filter(household);
+  const rows = plan.categories.filter(household);
+  if (!target.some(c => c.name === "Miscellaneous expenses" && c.amount > 0) ||
+      rows.length !== target.length) return;
+  const normalize = name => name.trim().toLowerCase().replace(" and ", " & ");
+  const matches = target.map(c => rows.find(row => normalize(row.name) === normalize(c.name) ||
+    (c.name === "Miscellaneous expenses" && row.name === "Medical and Dental")));
+  if (matches.some(row => !row) || new Set(matches).size !== target.length) return;
+  matches.forEach((row, i) => {
+    row.amount = target[i].amount;
+    if (row.name === "Medical and Dental") row.name = target[i].name;
+    row.allocation = "variable";
+    delete row.periodAmount;
+  });
+}
+
 export const half = (n) => Math.round(n / 2);
 export const money = (n) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(
@@ -124,7 +190,7 @@ export const periodMonths = (start) => [
 export function dueInPeriod(start, planFor, selected = start.slice(0, 7)) {
   const end = addDays(start, PERIOD_DAYS - 1);
   const recurring = planFor(selected).categories.filter(recurringLabel)
-    .map(c => ({ ...c, month: selected, amount: allocation(c) === "payday" ? c.periodAmount : (c.periodAmount ?? half(c.amount)) }));
+    .map(c => ({ ...c, month: selected, amount: allocation(c) === "halfPayday" ? half(c.amount) : (c.periodAmount ?? half(c.amount)) }));
   const dated = periodMonths(start).flatMap(month =>
     planFor(month).categories.filter(c => c.dueDay && !recurringLabel(c))
       .map(c => ({ ...c, month, due: dueDate(month, c.dueDay),
@@ -134,20 +200,42 @@ export function dueInPeriod(start, planFor, selected = start.slice(0, 7)) {
   return [...recurring, ...dated];
 }
 
+// Round cumulative shares so every cent is assigned exactly once.
+export function allocationSchedule(c, start) {
+  const days = allocation(c) === "weekly" ? 7 : allocation(c) === "daily" ? 1 : 0;
+  if (!days) return [];
+  const count = PERIOD_DAYS / days;
+  const through = i => Math.round(c.amount * i / count);
+  return Array.from({ length: count }, (_, i) => ({
+    start: addDays(start, i * days),
+    end: addDays(start, (i + 1) * days - 1),
+    amount: through(i + 1) - through(i),
+    spent: 0,
+  }));
+}
+
 export function periodBalances(state, start, planFor, selected) {
   const end = addDays(start, PERIOD_DAYS - 1);
   const spending = new Map();
   for (const month of periodMonths(start))
     for (const r of state.months[month]?.receipts ?? [])
-      if (r.date >= start && r.date <= end)
-        spending.set(r.category, (spending.get(r.category) ?? 0) + r.amount);
+      if (r.date >= start && r.date <= end) {
+        if (!spending.has(r.category)) spending.set(r.category, []);
+        spending.get(r.category).push(r);
+      }
   const paid = new Set(state.payments ?? []);
   const result = { scheduled: 0, completed: 0, spent: 0, over: 0, remaining: 0 };
   result.rows = dueInPeriod(start, planFor, selected).map(c => {
-    const variable = allocation(c) === "variable";
+    const variable = ["variable", "weekly", "daily"].includes(allocation(c));
+    const schedule = allocationSchedule(c, start);
     const key = JSON.stringify([start, c.id, c.due ?? "payday"]);
     const completed = !variable && paid.has(key);
-    const spent = variable ? spending.get(c.id) ?? 0 : 0;
+    let spent = 0;
+    if (variable) for (const r of spending.get(c.id) ?? []) {
+      spent += r.amount;
+      const slot = schedule.find(s => r.date >= s.start && r.date <= s.end);
+      if (slot) slot.spent += r.amount;
+    }
     const over = Math.max(0, spent - c.amount);
     const remaining = completed ? 0 : Math.max(0, c.amount - spent);
     result.scheduled += c.amount;
@@ -155,7 +243,7 @@ export function periodBalances(state, start, planFor, selected) {
     result.spent += spent;
     result.over += over;
     result.remaining += remaining;
-    return { ...c, variable, key, completed, spent, over, remaining };
+    return { ...c, schedule, variable, key, completed, spent, over, remaining };
   });
   return result;
 }
@@ -244,7 +332,7 @@ export function validateBackup(data) {
             GROUPS.includes(expenseGroup(c)) &&
             typeof c.icon === "string" &&
             validDueDay(c.dueDay) &&
-            (c.allocation === undefined || ["monthly", "custom", "variable", "payday"].includes(c.allocation)) &&
+            (c.allocation === undefined || ["monthly", "custom", "variable", "weekly", "daily", "payday", "halfPayday"].includes(c.allocation)) &&
             (c.periodAmount === undefined || validAmount(c.periodAmount)) &&
             (!["custom", "payday"].includes(c.allocation) || validAmount(c.periodAmount)) &&
             (c.allocation !== "custom" || !!c.dueDay),

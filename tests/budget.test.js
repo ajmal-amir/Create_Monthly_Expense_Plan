@@ -15,6 +15,8 @@ import {
   dueDate,
   dueInPeriod,
   periodBalances,
+  applyMaintenanceSchedule,
+  splitTransportation,
   needsDueDate,
 } from "../budget.js";
 test("group totals match whole plan", () => {
@@ -45,7 +47,7 @@ test("backup validation rejects malformed and negative budgets", () => {
 test("public defaults use zero cents and no actuals", () => {
   const p = fresh();
   assert.equal(p.salary, 0);
-  assert.equal(p.categories.length, 23);
+  assert.equal(p.categories.length, 24);
   assert.equal(sum(p), 0);
   assert.deepEqual(p.receipts, []);
 });
@@ -279,16 +281,58 @@ test("transportation transactions, scheduled payments and payday contributions",
   const state = { months: { "2026-12": plan } };
   const period = (day = "01") => periodBalances(state, "2026-12-" + day, () => plan);
   assert.ok(needsDueDate(categories[2]));
-  assert.equal(period().scheduled, 33500);
-  assert.equal(period().remaining, 28500);
+  assert.equal(period().scheduled, 27500);
+  assert.equal(period().remaining, 22500);
   assert.equal(period().rows.find(c => c.id === "fuel").remaining, 10000);
   state.payments = period().rows.filter(c => !c.variable).map(c => c.key);
-  assert.equal(period().completed, 18500);
+  assert.equal(period().completed, 12500);
   assert.equal(period().remaining, 10000);
-  assert.equal(period("15").remaining, 23200);
+  assert.equal(period("15").remaining, 29200);
   receipts.push({ category: "fuel", amount: 11000, date: "2026-12-01" });
   assert.equal(period().over, 1000);
   assert.equal(period().remaining, 0);
   state.payments = [];
-  assert.equal(period().remaining, 18500);
+  assert.equal(period().remaining, 12500);
+});
+
+test("maintenance savings follow the monthly budget and each transfer is independent", () => {
+  const row = { id: "m", name: "Vehicle Maintenance", group: "Transportation",
+    allocation: "monthly", dueDay: 6, amount: 10000, icon: "" };
+  const plan = { salary: 0, categories: [row], receipts: [] };
+  const state = { version: 1, months: { "2026-11": copyPlan(plan), "2026-12": plan } };
+  applyMaintenanceSchedule(state, "2026-12");
+  assert.equal(state.months["2026-11"].categories[0].allocation, "monthly");
+  assert.equal(row.dueDay, 6);
+  const period = day => periodBalances(state, "2026-12-" + day, () => plan);
+  assert.equal(period("01").scheduled, 5000);
+  state.payments = [period("01").rows[0].key];
+  assert.equal(period("01").remaining, 0);
+  assert.equal(period("15").remaining, 5000);
+  assert.equal(row.amount, 10000);
+  assert.ok(validateBackup(state));
+  state.payments = [];
+  row.amount = 12000;
+  assert.equal(period("01").remaining, 6000);
+});
+
+test("split transportation keeps receipts and allocates every cent by week and day", () => {
+  const p = { salary: 0, categories: [{ id: "old", name: "Fuel and Parking", icon: "",
+    group: "Transportation", amount: 30000 }], receipts: [
+    { id: "1", name: "Fuel", category: "old", categoryName: "Fuel and Parking", date: "2026-12-09", amount: 4000 },
+    { id: "2", name: "Parking", category: "old", categoryName: "Fuel and Parking", date: "2026-12-14", amount: 300 },
+  ] };
+  const state = { version: 1, months: { "2026-11": copyPlan(p), "2026-12": p } };
+  splitTransportation(state, "2026-12");
+  assert.ok(validateBackup(state));
+  assert.equal(state.months["2026-11"].categories.length, 1);
+  assert.equal(sum(p), 30000);
+  const period = periodBalances(state, "2026-12-01", () => p);
+  const [fuel, parking] = period.rows;
+  assert.deepEqual(fuel.schedule.map(x => [x.amount, x.spent]), [[5000, 0], [5000, 4000]]);
+  assert.equal(parking.schedule.length, 14);
+  assert.equal(parking.schedule[13].spent, 300);
+  assert.equal(parking.schedule.reduce((total, slot) => total + slot.amount, 0), 5000);
+  assert.equal(fuel.remaining, 6000);
+  assert.equal(parking.remaining, 4700);
+  assert.equal(period.remaining, 10700);
 });

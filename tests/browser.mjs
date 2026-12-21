@@ -70,7 +70,7 @@ try {
     "9 expenses",
     "4 expenses",
     "5 expenses",
-    "3 expenses",
+    "4 expenses",
     "2 expenses",
   ]);
   await click("#expand-all");
@@ -84,23 +84,30 @@ try {
   const balances = async () => (await groceryCells.allTextContents()).slice(0, 2)
     .map(value => Math.round(Number(value.replace(/[$,]/g, "")) * 100));
   const groceryBefore = await balances();
+  const householdTotals = () => $("#group-household-and-food .group-value b").allTextContents();
+  const plannedHousehold = await householdTotals();
+  const sectionBudget = plannedHousehold[1];
   assert.equal(await $(".store").count(), 4);
   assert.equal(await $(".manage-purchases:disabled").count(), 4);
   assert.equal(await $(".remove-store svg").count(), 4);
   await click(".store");
   await fill("Purchase amount ($)", "12.39");
   await button("Add purchase");
-  assert.deepEqual(await balances(), [groceryBefore[0] - 1239, Math.max(0, groceryBefore[1] - 1239)]);
+  assert.deepEqual(await balances(), groceryBefore);
+  assert.match(await $("#group-household-and-food tbody tr").filter({ hasText: "Groceries" }).innerText(), /this month/);
   assert.equal(await $(".store-total b").textContent(), "$12.39");
   const sectionDue = () => $("#group-household-and-food .group-value b").last().textContent();
   const trackerText = () => $(".store-tracker summary b").textContent();
-  assert.equal(await trackerText(), "$12.39 / " + await sectionDue());
+  assert.deepEqual(await householdTotals(), plannedHousehold);
+  assert.equal(await trackerText(), "$12.39 / " + sectionBudget);
   await click(".tabs [data-mode=biweekly]");
-  assert.equal(await trackerText(), "$12.39 / " + await sectionDue());
+  assert.deepEqual(await householdTotals(), plannedHousehold);
+  assert.equal(await trackerText(), "$12.39 / " + sectionBudget);
   await click("#period-next");
-  assert.equal(await trackerText(), "$0.00 / " + await sectionDue());
+  assert.equal(await trackerText(), "$0.00 / " + sectionBudget);
   await click("#period-prev");
-  assert.equal(await trackerText(), "$12.39 / " + await sectionDue());
+  assert.deepEqual(await householdTotals(), plannedHousehold);
+  assert.equal(await trackerText(), "$12.39 / " + sectionBudget);
   await click(".tabs [data-mode=monthly]");
   await act("receipts");
   await button("Delete");
@@ -114,7 +121,7 @@ try {
   await fill("Purchase amount ($)", "19.95");
   await fill("Purchase description (optional)", "Online order");
   await button("Add purchase");
-  assert.deepEqual(await balances(), [groceryBefore[0] - 1995, Math.max(0, groceryBefore[1] - 1995)]);
+  assert.deepEqual(await balances(), groceryBefore);
   await page.waitForFunction(() => document.querySelector("#status").textContent.includes("Saved"));
   await page.reload();
   await page.waitForSelector(".store-card:last-child .store");
@@ -125,11 +132,11 @@ try {
   await button("Edit");
   await fill("Actual amount ($)", "8.43");
   await button("Save record");
-  assert.deepEqual(await balances(), [groceryBefore[0] - 843, Math.max(0, groceryBefore[1] - 843)]);
+  assert.deepEqual(await balances(), groceryBefore);
   await close();
   await click(".store-card:last-child .remove-store");
   assert.equal(await $(".store").count(), 4);
-  assert.deepEqual(await balances(), [groceryBefore[0] - 843, Math.max(0, groceryBefore[1] - 843)]);
+  assert.deepEqual(await balances(), groceryBefore);
   await click(".add-store");
   await button("Restore");
   assert.equal(await $(".store-card:last-child .store b").textContent(), "$8.43");
@@ -143,7 +150,7 @@ try {
   await button("Add purchase");
   assert.deepEqual(await balances(), groceryBefore);
   assert.equal(await $(".store-total b").textContent(), "$3.49");
-  assert.equal(await trackerText(), "$3.49 / " + await sectionDue());
+  assert.equal(await trackerText(), "$3.49 / " + sectionBudget);
   assert.equal(await $(".store-total progress").evaluate(bar => bar.getAttribute("value")), "349");
   await click('[aria-label="Edit or delete purchases at Walmart"]');
   for (const width of [390, 320]) {
@@ -204,9 +211,14 @@ try {
   assert.ok(await $("#period").isHidden());
   await click(".tabs [data-mode=biweekly]");
   assert.ok(await $("#period").isVisible());
-  // Without due dates only food and fuel count, at half.
-  assert.equal(await $("#categories tbody tr").count(), 5);
-  assert.match(await $("#undated-text").innerText(), /^18 expenses/);
+  // Without due dates food, parking, fuel and vehicle maintenance count, at half.
+  assert.equal(await $("#categories tbody tr").count(), 7);
+  assert.match(await $("#undated-text").innerText(), /^17 expenses/);
+  for (const [category, count] of [["Fuel", 2], ["Parking", 14]]) {
+    const row = $("#group-transportation tbody tr").filter({ hasText: category });
+    assert.equal(await row.locator("details div").count(), count);
+    assert.equal(await row.locator("input[type=checkbox]").count(), 0);
+  }
   const groupHalves = () =>
     $(
       "#group-household-and-food .group-value b, #group-transportation .group-value b",
@@ -294,7 +306,7 @@ try {
   await button("Move expense");
   assert.equal(
     await $("#group-transportation .group-label small").innerText(),
-    "4 expenses",
+    "5 expenses",
   );
   assert.equal(
     await $("#group-household-and-food .group-label small").innerText(),
@@ -317,7 +329,7 @@ try {
   await click('[aria-label="Actions for Test"]');
   await button("Delete expense");
   accept = true;
-  assert.equal(await $("#categories tbody tr").count(), 24);
+  assert.equal(await $("#categories tbody tr").count(), 25);
   await click('[aria-label="Actions for Test"]');
   await button("Delete expense");
   assert.equal(await $("#legend").innerText(), before);
@@ -489,7 +501,7 @@ try {
   assert.ok(await $("#set-payday").isHidden());
   const names = () =>
     $("#categories tbody tr").evaluateAll((items) =>
-      items.map((row) => [...row.cells].slice(0, 3).map((c) => c.textContent)),
+      items.map((row) => [...row.cells].slice(0, 3).map((c) => c.querySelector("details") ? c.firstChild.textContent : c.textContent)),
     );
   // The starting period depends on today's date, so step to the one under test.
   const goTo = async (label) => {
@@ -557,7 +569,7 @@ try {
   await page.getByLabel("Spending group").selectOption("Transportation");
   await fill("Monthly budget ($)", "300");
   await button("Save expense");
-  assert.deepEqual((await names()).at(-1), ["Fuel", "Variable", "$150.00"]);
+  assert.deepEqual((await names()).at(-1), ["Fuel", "Weekly", "$150.00"]);
   await click('[aria-label="Actions for Fuel"]');
   await button("Edit expense");
   assert.equal(
@@ -565,7 +577,7 @@ try {
     "300.00",
   );
   await button("Save expense");
-  assert.deepEqual((await names()).at(-1), ["Fuel", "Variable", "$150.00"]);
+  assert.deepEqual((await names()).at(-1), ["Fuel", "Weekly", "$150.00"]);
   await act("backup");
   const spanning = JSON.parse(await download("Export full backup"));
   await close();
@@ -596,10 +608,19 @@ try {
     await click("#period-prev");
   };
   await goTo("Dec 1 – Dec 14, 2026");
+  const togglePayment = async name => {
+    const check = page.getByRole("checkbox", { name: "Paid " + name, exact: true });
+    await check.evaluate(el => el.scrollIntoView({ block: "center" }));
+    const before = await check.boundingBox();
+    await check.click();
+    await page.waitForFunction(() => document.querySelector("#status").textContent.includes("Saved"));
+    assert.ok(await check.evaluate(el => el === document.activeElement));
+    assert.ok(Math.abs((await check.boundingBox()).y - before.y) <= 1);
+  };
   await verifyPeriod(0, 210);
-  await click('[aria-label="Paid Internet"]');
+  await togglePayment("Internet");
   await verifyPeriod(30, 180);
-  await click('[aria-label="Paid Electricity"]');
+  await togglePayment("Electricity");
   await verifyPeriod(210, 0);
   await click(".tabs [data-mode=monthly]");
   assert.equal(await $("#expenses").innerText(), "$330.00");
@@ -611,9 +632,9 @@ try {
   await goTo("Dec 1 – Dec 14, 2026");
   await verifyPeriod(210, 0);
   assert.equal(await $("tr.paid input:checked").count(), 2);
-  await click('[aria-label="Paid Electricity"]');
+  await togglePayment("Electricity");
   await verifyPeriod(30, 180);
-  await click('[aria-label="Paid Internet"]');
+  await togglePayment("Internet");
   await verifyPeriod(0, 210);
   await act("add");
   await fill("Category name", "Fuel and Parking");
@@ -632,6 +653,23 @@ try {
     assert.equal(await $("#group-transportation tbody td:nth-child(3)").innerText(), `$${balance}.00`);
     assert.equal(await $("#category-biweekly").innerText(), `$${210 + balance}.00`);
   }
+  // Spending above one category's limit must not shrink the tracker denominator.
+  await act("backup");
+  await restore(JSON.stringify({
+    version: 1, payday: "2026-12-01",
+    months: { "2026-12": { salary: 0,
+      categories: rows([["Groceries", 18000], ["Supplies", 4000]])
+        .map(c => ({ ...c, group: "Household and Food" })),
+      receipts: [{ id: "purchase", category: "due-0", categoryName: "Groceries",
+        name: "Shopping", store: "Aldi", date: "2026-12-05", amount: 10150 }],
+    } },
+  }));
+  await goTo("Dec 1 – Dec 14, 2026");
+  assert.equal(await sectionDue(), "$110.00");
+  assert.equal(await $("#category-biweekly").innerText(), "$20.00");
+  assert.equal(await trackerText(), "$101.50 / $110.00");
+  assert.equal(await $(".store-total strong").textContent(), "92.27%");
+  assert.equal(await $(".store-total progress").evaluate(bar => bar.max), 11000);
   const pub = await page.context().newPage();
   pub.setDefaultTimeout(5000);
   pub.on("pageerror", (e) => errors.push(e.message));
