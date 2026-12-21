@@ -26,12 +26,12 @@ for (const file of files) fs.copyFileSync(file, "dist/" + file);
 const digest = createHash("sha256");
 for (const file of files) digest.update(fs.readFileSync("dist/" + file));
 const worker = fs.readFileSync("sw.js", "utf8");
-assert(worker.includes('"-v3.11"'));
+assert(worker.includes('"-v3.12"'));
 fs.writeFileSync(
   "dist/sw.js",
   worker.replace(
-    '"-v3.11"',
-    JSON.stringify("-v3.11-" + digest.digest("hex").slice(0, 16)),
+    '"-v3.12"',
+    JSON.stringify("-v3.12-" + digest.digest("hex").slice(0, 16)),
   ),
 );
 

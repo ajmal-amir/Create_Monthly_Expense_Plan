@@ -1533,3 +1533,16 @@ dialog:has(.expense-options) {
   max-width: 100%;
   overflow-wrap: anywhere;
 }
+
+.pool-left, .store-tracker { --pool-color: #006647; --pool-bg: #dcf8dc; }
+.pool-left[data-status="near"], .store-tracker[data-status="near"] {
+  --pool-color: #915000; --pool-bg: #fff0c7;
+}
+.pool-left[data-status="over"], .store-tracker[data-status="over"] {
+  --pool-color: #af2027; --pool-bg: #ffe4e4;
+}
+.pool-left { font-size: 12px; font-weight: 600; overflow-wrap: anywhere; color: var(--pool-color); }
+.store-tracker summary b { color: var(--pool-color); background: var(--pool-bg); }
+.store-total progress { accent-color: var(--pool-color); }
+.store-total strong { color: var(--pool-color); }
+#monthly-left { font-size: 12px; overflow-wrap: anywhere; }

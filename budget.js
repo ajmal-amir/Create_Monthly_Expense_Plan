@@ -197,17 +197,43 @@ export function allocationSchedule(c, start) {
   }));
 }
 
-export function periodBalances(state, start, planFor, selected) {
+function poolBalance(planned, spent, byStore) {
+  const remaining = planned - spent;
+  const utilization = planned ? 100 * spent / planned : spent ? null : 0;
+  const status = remaining < 0 ? "over" : utilization >= 90 ? "near" : "normal";
+  return { planned, spent, remaining, byStore, utilization, status };
+}
+
+export function householdBalances(state, month, start, plan) {
+  const stores = storeSpending(state.months, month, start, allStores(state));
+  const rows = plan.categories.filter(c => expenseGroup(c) === "Household and Food");
+  const monthly = rows.reduce((n, c) => n + c.amount, 0);
+  const biweekly = rows.reduce((n, c) => n + half(c.amount), 0);
+  return {
+    monthly: poolBalance(monthly, stores.monthly, stores.byStore),
+    biweekly: poolBalance(biweekly, stores.biweekly, stores.periodByStore),
+  };
+}
+
+export function periodBalances(state, start, planFor, selected = start.slice(0, 7)) {
   const end = addDays(start, PERIOD_DAYS - 1);
   const spending = new Map();
   for (const month of periodMonths(start))
     for (const r of state.months[month]?.receipts ?? [])
-      if (r.date >= start && r.date <= end) {
+      if (r.store === undefined && r.date >= start && r.date <= end) {
         if (!spending.has(r.category)) spending.set(r.category, []);
         spending.get(r.category).push(r);
       }
   const paid = new Set(state.payments ?? []);
-  const result = { scheduled: 0, completed: 0, spent: 0, over: 0, remaining: 0 };
+  const plan = planFor(selected);
+  const household = householdBalances(state, selected, start, plan);
+  const pool = household.biweekly;
+  // Store purchases belong to the pool once, regardless of their receipt label.
+  const result = {
+    household, scheduled: 0, completed: 0, spent: pool.spent,
+    over: Math.max(0, -pool.remaining), remaining: -pool.spent,
+    monthlyRemaining: sum(plan) - (plan.receipts ?? []).reduce((n, r) => n + r.amount, 0),
+  };
   result.rows = dueInPeriod(start, planFor, selected).map(c => {
     const variable = ["variable", "weekly", "daily"].includes(allocation(c));
     const schedule = allocationSchedule(c, start);

@@ -359,3 +359,33 @@ test("dated edits update period totals once and preserve monthly plans and recei
   state.scheduleEdits[0].amounts[0] = -1;
   assert.equal(validateBackup(state), false);
 });
+
+test("shared household budget counts store receipts once across monthly and payday boundaries", () => {
+  const categories = ["Food", "Supplies", "Miscellaneous", "Clothes"].map((name, i) => ({
+    name, id: String(i), group: "Household and Food", amount: [1000, 400, 400, 200][i],
+  }));
+  const purchase = (date, amount, category) => ({ store: "Custom", date, category, amount });
+  const december = { categories, receipts: [purchase("2026-12-24", 100, "0"), purchase("2026-12-25", 700, "0")] };
+  const january = { categories, receipts: [purchase("2027-01-07", 250, "1"), purchase("2027-01-08", 200, "2")] };
+  const state = { stores: ["Custom"], months: { "2026-12": december, "2027-01": january } };
+  const read = () => periodBalances(state, "2026-12-25", key => state.months[key]);
+  const { household, spent, remaining, monthlyRemaining, rows } = read();
+  assert.equal(household.monthly.planned, 2000);
+  assert.equal(household.monthly.remaining, 1200);
+  assert.equal(monthlyRemaining, 1200);
+  assert.equal(household.monthly.status, "normal");
+  assert.equal(household.biweekly.status, "near");
+  assert.equal(household.biweekly.byStore.Custom, 950);
+  assert.equal(household.biweekly.utilization, 95);
+  assert.equal(spent, 950);
+  assert.equal(remaining, 50);
+  assert.deepEqual(rows.map(c => c.amount), [500, 200, 200, 100]);
+  january.receipts[0].amount = 350;
+  assert.equal(read().household.biweekly.status, "over");
+  assert.equal(read().household.biweekly.remaining, -50);
+  assert.equal(read().remaining, -50);
+  assert.equal(read().over, 50);
+  january.receipts.shift();
+  assert.equal(read().remaining, 300);
+  assert.equal(read().monthlyRemaining, 1200);
+});

@@ -90,7 +90,7 @@ try {
   await click(".store");
   await fill("Purchase amount ($)", "12.39");
   await button("Add purchase");
-  assert.deepEqual(await balances(), groceryBefore.map(n => n - 1239));
+  assert.deepEqual(await balances(), groceryBefore);
   assert.equal(await $(".store-total b").textContent(), "$12.39");
   await act("receipts");
   await button("Delete");
@@ -104,7 +104,7 @@ try {
   await fill("Purchase amount ($)", "19.95");
   await fill("Purchase description (optional)", "Online order");
   await button("Add purchase");
-  assert.deepEqual(await balances(), groceryBefore.map(n => n - 1995));
+  assert.deepEqual(await balances(), groceryBefore);
   await page.waitForFunction(() => document.querySelector("#status").textContent.includes("Saved"));
   await page.reload();
   await page.waitForSelector(".store-card:last-child .store");
@@ -115,11 +115,11 @@ try {
   await button("Edit");
   await fill("Actual amount ($)", "8.43");
   await button("Save record");
-  assert.deepEqual(await balances(), groceryBefore.map(n => n - 843));
+  assert.deepEqual(await balances(), groceryBefore);
   await close();
   await click(".store-card:last-child .remove-store");
   assert.equal(await $(".store").count(), 4);
-  assert.deepEqual(await balances(), groceryBefore.map(n => n - 843));
+  assert.deepEqual(await balances(), groceryBefore);
   await click(".add-store");
   await button("Restore");
   assert.equal(await $(".store-card:last-child .store b").textContent(), "$8.43");
@@ -133,7 +133,7 @@ try {
   await button("Add purchase");
   assert.deepEqual(await balances(), groceryBefore);
   assert.equal(await $(".store-total b").textContent(), "$3.49");
-  assert.equal(await $(".store-total progress").evaluate(bar => bar.value), 0);
+  assert.equal(await $(".store-total progress").evaluate(bar => bar.getAttribute("value")), "349");
   await click('[aria-label="Edit or delete purchases at Walmart"]');
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 });
@@ -457,7 +457,7 @@ try {
   assert.equal(await $(".group-panel p").count(), 4);
   assert.deepEqual(
     await $("#group-household-and-food .group-value b").allTextContents(),
-    ["$2.14", "$1.07"],
+    ["$2.14", "$1.08"],
   );
   assert.deepEqual(await readPlan(), old);
   await click('[aria-label="Actions for Household Supplies"]');
@@ -656,7 +656,7 @@ try {
     assert.equal(await $("#group-transportation tbody td:nth-child(3)").innerText(), `$${balance}.00`);
     assert.equal(await $("#category-biweekly").innerText(), `$${210 + balance}.00`);
   }
-  // The restored tracker compares monthly grocery purchases with the monthly grocery plan.
+  // Store spending uses the full household pool even when it exceeds groceries.
   await act("backup");
   await restore(JSON.stringify({
     version: 1, payday: "2026-12-01",
@@ -669,17 +669,20 @@ try {
   }));
   await goTo("Dec 1 – Dec 14, 2026");
   const householdValues = () => $("#group-household-and-food .group-value b").allTextContents();
-  assert.deepEqual(await householdValues(), ["$118.50", "$8.50"]);
-  assert.equal(await $("#category-biweekly").innerText(), "$20.00");
-  assert.equal(await $(".store-tracker summary b").textContent(), "$101.50 / $180.00");
-  assert.equal(await $(".store-total strong").textContent(), "56%");
-  assert.equal(await $(".store-total progress").evaluate(bar => bar.max), 18000);
+  assert.deepEqual(await householdValues(), ["$220.00", "$110.00"]);
+  assert.equal(await $("#category-biweekly").innerText(), "$8.50");
+  assert.equal(await $(".store-tracker summary b").textContent(), "$101.50 / $110.00");
+  assert.equal(await $(".store-total strong").textContent(), "92.27%");
+  assert.equal(await $(".store-total progress").evaluate(bar => bar.max), 11000);
   await click("#period-next");
-  assert.deepEqual(await householdValues(), ["$118.50", "$110.00"]);
-  assert.equal(await $(".store-total b").textContent(), "$101.50");
+  assert.deepEqual(await householdValues(), ["$220.00", "$110.00"]);
+  assert.equal(await $(".store-total b").textContent(), "$0.00");
   await click(".tabs [data-mode=monthly]");
-  assert.deepEqual(await householdValues(), ["$118.50", "$110.00"]);
-  assert.deepEqual(await balances(), [7850, 9000]);
+  assert.deepEqual(await householdValues(), ["$220.00", "$110.00"]);
+  assert.deepEqual(await balances(), [18000, 9000]);
+  assert.equal(await $(".store-tracker summary b").textContent(), "$101.50 / $220.00");
+  assert.equal(await $(".store-total strong").textContent(), "46.14%");
+  assert.equal(await $("#monthly-left").textContent(), "$118.50 left after receipts");
   const pub = await page.context().newPage();
   pub.setDefaultTimeout(5000);
   pub.on("pageerror", (e) => errors.push(e.message));
